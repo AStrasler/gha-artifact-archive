@@ -60,8 +60,6 @@ def _world(
                 created_at="2026-11-16T06:53:45Z",
                 expires_at="2027-02-14T06:51:46Z",
                 run_id=run_id,
-                workflow=workflows.get(run_id, WORKFLOW),
-                run_number=run_number,
             )
         )
         payloads[artifact_id] = payload

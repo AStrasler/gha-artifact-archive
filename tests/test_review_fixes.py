@@ -317,6 +317,82 @@ def test_dispatch_repo_override_must_be_in_the_allowed_list(monkeypatch: pytest.
         load_settings()
 
 
+def test_two_workflows_with_the_same_artifact_name_stay_separate_groups() -> None:
+    github, _payloads = _world(
+        [
+            (1, 100, 1, "apk", b"build-apk"),
+            (2, 200, 2, "apk", b"widget-apk"),
+        ],
+        workflows={100: "android-build.yml", 200: "android-widget-fit.yml"},
+    )
+    assert github.artifacts[0].workflow is None
+    assert github.artifacts[1].workflow is None
+    r2 = FakeR2()
+    run_archive(github, r2, _settings(delete_from_github=False), NOW)
+
+    older = _entry(r2, 1)
+    newer = _entry(r2, 2)
+    assert older["workflow"] == "android-build.yml"
+    assert newer["workflow"] == "android-widget-fit.yml"
+    assert "unknown-workflow" not in older["r2_key"]
+    assert "unknown-workflow" not in newer["r2_key"]
+    assert older["run_number"] == 1
+    assert newer["run_number"] == 2
+    document = r2.get_json("index.json")
+    assert document is not None
+    for row in document["entries"]:
+        if row["artifact_id"] == 1:
+            row["copied_at"] = (NOW - timedelta(days=130)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    r2.put_json("index.json", document)
+
+    report = run_archive(github, r2, _settings(delete_from_github=False), NOW)
+
+    assert report.pruned_age == []
+    assert older["r2_key"] in r2.objects
+    assert newer["r2_key"] in r2.objects
+    assert _entry(r2, 1)["pruned_from_r2"] is False
+
+
+def test_failed_workflow_lookup_skips_the_artifact_and_leaves_it_on_github() -> None:
+    github, _payloads = _world([(11, 300, 7, "evidence", b"zip")])
+    github.runs.clear()
+    r2 = FakeR2()
+    report = run_archive(github, r2, _settings(delete_from_github=True), NOW)
+    assert report.copied == []
+    assert github.deleted == []
+    stored = _entry(r2, 11)
+    assert stored["reason"] == "workflow_unknown"
+    assert stored["verified"] is False
+    assert "unknown-workflow" not in stored["r2_key"]
+    assert stored["deleted_from_github"] is False
+
+
+def test_workflow_lookup_is_cached_for_artifacts_in_the_same_run() -> None:
+    github, _payloads = _world(
+        [
+            (1, 300, 7, "apk", b"a"),
+            (2, 300, 7, "evidence", b"b"),
+        ]
+    )
+    r2 = FakeR2()
+    run_archive(github, r2, _settings(), NOW)
+    assert github.run_lookups == [(REPO, 300)]
+
+
+def test_failed_recopy_does_not_delete_the_preexisting_object() -> None:
+    github, _payloads = _world([(11, 300, 7, "evidence", b"new-bytes")])
+    r2 = FakeR2()
+    key = f"{REPO}/android-build.yml/300/11-evidence.zip"
+    r2.put_bytes(key, b"good-copy", metadata={"artifact_id": "11"})
+    r2.corrupt_reads = True
+    r2.puts.clear()
+    r2.deletes.clear()
+    run_archive(github, r2, _settings(delete_from_github=True), NOW)
+    assert key not in r2.deletes
+    assert key in r2.objects
+    assert github.deleted == []
+
+
 def _empty_clients() -> tuple[object, FakeR2]:
     github, _payloads = _world([])
     return github, FakeR2()

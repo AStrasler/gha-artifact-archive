@@ -21,12 +21,14 @@ class FakeGitHub:
         self.deleted: list[int] = []
         self.downloads: list[int] = []
         self.listed: list[str] = []
+        self.run_lookups: list[tuple[str, int]] = []
 
     def list_artifacts(self, repo: str) -> list[GitHubArtifact]:
         self.listed.append(repo)
         return [artifact for artifact in self.artifacts if artifact.repo == repo]
 
     def get_workflow_run(self, repo: str, run_id: int) -> WorkflowRun:
+        self.run_lookups.append((repo, run_id))
         return self.runs[(repo, run_id)]
 
     def download_zip(self, repo: str, artifact_id: int) -> bytes:

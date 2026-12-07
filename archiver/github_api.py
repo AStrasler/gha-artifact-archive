@@ -13,7 +13,7 @@ from urllib.request import HTTPRedirectHandler
 from archiver.errors import GitHubError
 from archiver.github_scope import validate_github_request
 from archiver.keys import workflow_name
-from archiver.model import GitHubArtifact
+from archiver.model import GitHubArtifact, WorkflowRun
 
 _API_VERSION = "2022-11-28"
 _USER_AGENT = "gha-artifact-archive"
@@ -51,11 +51,30 @@ class GitHubApi:
             page += 1
         return artifacts
 
+    def get_workflow_run(self, repo: str, run_id: int) -> WorkflowRun:
+        """Read the workflow file path and run number. Nothing else on the run."""
+        if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+            raise GitHubError("workflow run id must be a positive integer")
+        payload = self._json("GET", f"/repos/{repo}/actions/runs/{run_id}")
+        path = payload.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise GitHubError("workflow run has no file path")
+        number = payload.get("run_number")
+        return WorkflowRun(
+            workflow=workflow_name(path),
+            run_number=int(number) if isinstance(number, int) and not isinstance(number, bool) else 0,
+        )
+
     def download_zip(self, repo: str, artifact_id: int) -> bytes:
         url = f"{self._base}/repos/{repo}/actions/artifacts/{artifact_id}/zip"
         send_token = True
         for _ in range(5):
-            status, headers, body = self._request("GET", url, auth=send_token)
+            status, headers, body = self._request(
+                "GET",
+                url,
+                auth=send_token,
+                artifact_zip_redirect=not send_token,
+            )
             if status in (301, 302, 303, 307, 308):
                 location = headers.get("Location") if headers is not None else None
                 if not location:
@@ -80,14 +99,6 @@ class GitHubApi:
     def _parse(self, repo: str, raw: dict) -> GitHubArtifact:
         run = raw.get("workflow_run") or {}
         run_id = run.get("id")
-        workflow_path = run.get("path") or run.get("name")
-        workflow = None
-        if isinstance(workflow_path, str) and workflow_path.strip():
-            try:
-                workflow = workflow_name(workflow_path)
-            except Exception:
-                workflow = None
-        number = run.get("run_number")
         return GitHubArtifact(
             repo=repo,
             artifact_id=int(raw["id"]),
@@ -98,8 +109,6 @@ class GitHubApi:
             created_at=raw.get("created_at"),
             expires_at=raw.get("expires_at"),
             run_id=int(run_id) if run_id is not None else 0,
-            workflow=workflow,
-            run_number=int(number) if isinstance(number, int) else None,
         )
 
     def _json(self, method: str, path: str) -> dict:
@@ -108,10 +117,22 @@ class GitHubApi:
             raise GitHubError(f"GitHub request failed with HTTP {status}")
         return json.loads(body.decode("utf-8"))
 
-    def _request(self, method: str, url: str, *, auth: bool) -> tuple[int, object, bytes]:
+    def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        auth: bool,
+        artifact_zip_redirect: bool = False,
+    ) -> tuple[int, object, bytes]:
         # Refuse releases, tags, packages, caches, and every other GitHub route
-        # before the socket opens. Redirect targets are checked again.
-        validate_github_request(method, url, authenticated=auth)
+        # before the socket opens. A tokenless GET is only the zip redirect.
+        validate_github_request(
+            method,
+            url,
+            authenticated=auth,
+            artifact_zip_redirect=artifact_zip_redirect,
+        )
         request = Request(url, headers=self._headers(auth), method=method)
         for attempt in range(5):
             try:

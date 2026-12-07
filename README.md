@@ -22,8 +22,9 @@ The HTTP client allows only these GitHub routes, and refuses every other path be
 | `GET` | `/repos/{owner}/{repo}/actions/artifacts` | List Actions artifacts |
 | `GET` | `/repos/{owner}/{repo}/actions/artifacts/{id}/zip` | Download one artifact zip |
 | `DELETE` | `/repos/{owner}/{repo}/actions/artifacts/{id}` | Delete one artifact after R2 verification |
+| `GET` | `/repos/{owner}/{repo}/actions/runs/{run_id}` | Read-only workflow file path and run number |
 
-The artifact list does not include the workflow file name. When GitHub includes `workflow_run.path` on the artifact, that file name is used. Otherwise the key's workflow segment is `unknown-workflow`. The run number is stored in the manifest when the payload has it; it is not part of the object key. The job does not call the workflow-runs, releases, tags, packages, or caches APIs.
+The artifact list only includes the workflow run id, branch, and commit. One read-only `GET /repos/{owner}/{repo}/actions/runs/{run_id}` (a numeric run id, on `api.github.com` only) supplies the workflow file path and run number used in the object key and in retention grouping. That result is cached per repository and run. If the lookup fails, the artifact is recorded as `workflow_unknown`, not copied, and left on GitHub. It is not filed under a shared `unknown-workflow` group. The job does not call releases, tags, packages, or caches. A tokenless GET is allowed only as the redirect target of an artifact zip, and not on a GitHub host.
 
 Give the token **Actions: Read and write** only. Leave **Contents** (releases, tags, and files), **Packages**, and **Administration** at no access. The token then cannot change a release even if a later code change asked it to. The client would still refuse that URL.
 

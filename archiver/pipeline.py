@@ -217,16 +217,24 @@ class _Run:
                     self.report.skipped_expired.append(artifact.artifact_id)
                     continue
                 pending.append(artifact)
+        runs: dict[tuple[str, int], object | None] = {}
         for artifact in pending:
             if artifact.run_id <= 0:
-                self.report.errors.append(
-                    f"{artifact.repo} artifact {artifact.artifact_id} has no workflow run"
-                )
+                self._mark_workflow_unknown(artifact)
                 continue
-            # The artifacts API is the only authenticated GitHub route. It does
-            # not include the workflow file name, so a missing name stays unknown.
-            if not artifact.workflow:
-                artifact.workflow = "unknown-workflow"
+            cache_key = (artifact.repo, artifact.run_id)
+            if cache_key not in runs:
+                try:
+                    runs[cache_key] = self.github.get_workflow_run(artifact.repo, artifact.run_id)  # type: ignore[attr-defined]
+                except Exception:
+                    runs[cache_key] = None
+            run = runs[cache_key]
+            workflow = getattr(run, "workflow", None) if run is not None else None
+            if not workflow:
+                self._mark_workflow_unknown(artifact)
+                continue
+            artifact.workflow = workflow
+            artifact.run_number = getattr(run, "run_number", None)
             self.resolved.append(artifact)
         self.resolved.sort(key=lambda item: (item.run_id, item.artifact_id), reverse=True)
 
@@ -264,7 +272,10 @@ class _Run:
                 f"verified object missing for {artifact.repo} artifact {artifact.artifact_id}"
             )
             return
-        workflow = artifact.workflow or "unknown-workflow"
+        workflow = artifact.workflow or ""
+        if not workflow:
+            self._mark_workflow_unknown(artifact)
+            return
         key = self._reserve_key(artifact, workflow)
         if key is None:
             return
@@ -352,6 +363,7 @@ class _Run:
             return
         payload_size = len(data)
         previous = self.listed_sizes.get(key, 0)
+        created = key not in self.listed_sizes
         try:
             self.r2.put_bytes(  # type: ignore[attr-defined]
                 key,
@@ -373,15 +385,15 @@ class _Run:
             if size_ok:
                 remote = self.r2.get_bytes(key)  # type: ignore[attr-defined]
         except Exception:
-            self._rollback_upload(key)
+            self._rollback_upload(key, created=created)
             self._record_mismatch(artifact, workflow, key, "r2_size_mismatch", local_hex)
             return
         if not size_ok:
-            self._rollback_upload(key)
+            self._rollback_upload(key, created=created)
             self._record_mismatch(artifact, workflow, key, "r2_size_mismatch", local_hex)
             return
         if sha256_hex(remote) != local_hex or len(remote) != payload_size:
-            self._rollback_upload(key)
+            self._rollback_upload(key, created=created)
             self._record_mismatch(artifact, workflow, key, "r2_hash_mismatch", local_hex)
             return
         del remote
@@ -493,7 +505,29 @@ class _Run:
         deadline = self.settings.deadline
         return deadline is not None and datetime.now(timezone.utc) >= deadline
 
-    def _rollback_upload(self, key: str) -> None:
+    def _mark_workflow_unknown(self, artifact: GitHubArtifact) -> None:
+        """Do not archive or group an artifact whose workflow file could not be read."""
+        self._upsert(
+            self._entry(
+                artifact,
+                "",
+                "",
+                verified=False,
+                reason="workflow_unknown",
+            )
+        )
+        print(f"archive: skip {artifact.artifact_id} workflow_unknown")
+        if not self.settings.dry_run:
+            self._persist()
+
+    def _rollback_upload(self, key: str, *, created: bool) -> None:
+        """Remove a bad upload only when this run created the key.
+
+        A re-copy that fails verification must not delete the object that was
+        already in the bucket.
+        """
+        if not created:
+            return
         try:
             self.r2.delete(key)  # type: ignore[attr-defined]
         except Exception:

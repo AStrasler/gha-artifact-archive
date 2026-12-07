@@ -7,10 +7,14 @@ Actions artifacts API:
 - ``GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip``
 - ``DELETE /repos/{owner}/{repo}/actions/artifacts/{id}``
 
-The zip download follows GitHub's redirect without the token. That second
-request must not be ``api.github.com`` or ``github.com``. Releases, release
-assets, tags, packages, caches, and workflow-run URLs are refused. Signed
-files published as GitHub Releases are not Actions artifacts.
+One extra read, ``GET /repos/{owner}/{repo}/actions/runs/{run_id}`` with a
+numeric run id, supplies the workflow file path and run number. Nothing else
+under ``/actions/runs`` is allowed.
+
+The zip download follows GitHub's redirect without the token. That tokenless
+GET is allowed only as the redirect target of an artifact zip, and it must not
+be a GitHub host. Releases, release assets, tags, packages, and caches are
+refused. Signed files published as GitHub Releases are not Actions artifacts.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ FORBIDDEN_GITHUB_PATHS = (
 _LIST = re.compile(r"^/repos/[^/]+/[^/]+/actions/artifacts$")
 _ZIP = re.compile(r"^/repos/[^/]+/[^/]+/actions/artifacts/\d+/zip$")
 _DELETE = re.compile(r"^/repos/[^/]+/[^/]+/actions/artifacts/\d+$")
+_RUN = re.compile(r"^/repos/[^/]+/[^/]+/actions/runs/\d+$")
 _GITHUB_HOSTS = {"api.github.com", "github.com", "www.github.com"}
 
 _REFUSAL = (
@@ -43,11 +48,18 @@ _REFUSAL = (
 )
 
 
-def validate_github_request(method: str, url: str, *, authenticated: bool = False) -> None:
+def validate_github_request(
+    method: str,
+    url: str,
+    *,
+    authenticated: bool = False,
+    artifact_zip_redirect: bool = False,
+) -> None:
     """Raise ``GitHubError`` unless this request is allowed.
 
-    The token is sent only to ``https://api.github.com`` artifact routes.
-    A token-free GET may go to the signed blob host, and nowhere on GitHub.
+    The token is sent only to ``https://api.github.com`` artifact routes, plus
+    one read of a numeric workflow run. A token-free GET is allowed only when
+    it is the redirect target of an artifact zip download, and not on a GitHub host.
     """
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
@@ -59,14 +71,24 @@ def validate_github_request(method: str, url: str, *, authenticated: bool = Fals
         if _forbidden(path) or not _artifact_route(method, path):
             raise GitHubError(_REFUSAL)
         return
-    if method != "GET" or host in _GITHUB_HOSTS or _forbidden(path):
-        raise GitHubError(_REFUSAL)
+    if (
+        artifact_zip_redirect
+        and method == "GET"
+        and not _github_host(host)
+        and not _forbidden(path)
+    ):
+        return
+    raise GitHubError(_REFUSAL)
 
 
 def _artifact_route(method: str, path: str) -> bool:
-    if method == "GET" and (_LIST.match(path) or _ZIP.match(path)):
+    if method == "GET" and (_LIST.match(path) or _ZIP.match(path) or _RUN.match(path)):
         return True
     return method == "DELETE" and _DELETE.match(path) is not None
+
+
+def _github_host(host: str) -> bool:
+    return host in _GITHUB_HOSTS or host.endswith(".github.com")
 
 
 def _forbidden(path: str) -> bool:

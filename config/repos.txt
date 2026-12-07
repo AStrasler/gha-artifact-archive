@@ -1,0 +1,7 @@
+# One GitHub repository per line (owner/name).
+# A workflow_dispatch `repos` input overrides this file for that run.
+# Only Actions artifacts from these repositories are archived.
+# GitHub Releases, release assets, tags, packages, and caches are never touched.
+AStrasler/WHOOP-Lens
+AStrasler/Raven
+AStrasler/HomeHub-tvOS

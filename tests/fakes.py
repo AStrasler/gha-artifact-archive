@@ -1,0 +1,86 @@
+"""In-memory GitHub and R2 stand-ins for the archive tests."""
+
+from __future__ import annotations
+
+import json
+
+from archiver.model import GitHubArtifact, ObjectInfo, WorkflowRun
+from archiver.r2_api import BucketUnavailable, R2NotFound
+
+
+class FakeGitHub:
+    def __init__(
+        self,
+        artifacts: list[GitHubArtifact],
+        payloads: dict[int, bytes],
+        runs: dict[tuple[str, int], WorkflowRun],
+    ) -> None:
+        self.artifacts = artifacts
+        self.payloads = payloads
+        self.runs = runs
+        self.deleted: list[int] = []
+        self.downloads: list[int] = []
+        self.listed: list[str] = []
+
+    def list_artifacts(self, repo: str) -> list[GitHubArtifact]:
+        self.listed.append(repo)
+        return [artifact for artifact in self.artifacts if artifact.repo == repo]
+
+    def get_workflow_run(self, repo: str, run_id: int) -> WorkflowRun:
+        return self.runs[(repo, run_id)]
+
+    def download_zip(self, repo: str, artifact_id: int) -> bytes:
+        self.downloads.append(artifact_id)
+        return self.payloads[artifact_id]
+
+    def delete_artifact(self, repo: str, artifact_id: int) -> None:
+        self.deleted.append(artifact_id)
+
+
+class FakeR2:
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.head_extra = 0
+        self.corrupt_reads = False
+        self.bucket_ok = True
+        self.puts: list[str] = []
+        self.deletes: list[str] = []
+
+    def head_bucket(self) -> None:
+        if not self.bucket_ok:
+            raise BucketUnavailable(
+                "R2 bucket is missing or the R2 credentials were rejected"
+            )
+
+    def get_json(self, key: str) -> dict | None:
+        raw = self.objects.get(key)
+        if raw is None:
+            return None
+        return json.loads(raw)
+
+    def put_json(self, key: str, payload: dict) -> None:
+        self.objects[key] = (json.dumps(payload, indent=2) + "\n").encode()
+
+    def put_bytes(self, key: str, data: bytes) -> None:
+        self.puts.append(key)
+        self.objects[key] = data
+
+    def get_bytes(self, key: str) -> bytes:
+        if key not in self.objects:
+            raise R2NotFound(key)
+        data = self.objects[key]
+        if self.corrupt_reads:
+            return data + b"!"
+        return data
+
+    def head_size(self, key: str) -> int:
+        if key not in self.objects:
+            raise R2NotFound(key)
+        return len(self.objects[key]) + self.head_extra
+
+    def delete(self, key: str) -> None:
+        self.deletes.append(key)
+        self.objects.pop(key, None)
+
+    def list_objects(self) -> list[ObjectInfo]:
+        return [ObjectInfo(key, len(data)) for key, data in sorted(self.objects.items())]

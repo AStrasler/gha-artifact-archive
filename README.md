@@ -86,7 +86,7 @@ A dispatch **dry run** reads GitHub and R2, logs each planned copy, skip, prune,
 Sizes are decimal gigabytes, matching Cloudflare R2 billing (`1 GB = 1,000,000,000` bytes). The free tier is 10 GB.
 
 1. **Age.** Delete an object older than 120 days (measured from `copied_at`) only when a newer object exists in the same repo + workflow + artifact-name group. The latest object in a group is never deleted, however old it is. An object copied exactly 120 days ago is kept.
-2. **Size.** If the bucket is **over 8.5 GB**, delete the oldest objects that are not the latest in their group until usage is **at or under 8.0 GB**. If only latest builds are left and usage is still high, stop and say so. A latest build is never deleted to satisfy the cap.
+2. **Size.** If the bucket is **over 8.5 GB**, delete the oldest objects that are not the latest in their group until usage is **at or under 8.0 GB**. If only latest builds are left and usage is still high, stop and say so. A latest build is never deleted to satisfy the cap. The 9.5 GB hard cap stops a new upload before the copy; it does not replace this prune.
 
 Both rules update the manifest (`pruned_from_r2` and `reason`) before the object is removed. The latest build of each name is still archived even when that copy is what crosses 8.5 GB. Older builds that would cross it are skipped and stay on GitHub.
 
@@ -202,7 +202,9 @@ for entry in latest.values():
     s3.download_file(bucket, entry["r2_key"], destination)
 ```
 
-The zip key is `AStrasler/WHOOP-Lens/<workflow>/<run_id>/<artifact_id>-<artifact_name>.zip`. `run_id` is the Actions run id. `run_number` is only in the manifest. The latest row for a workflow and name is the one with the greatest `run_id`, then the greatest `artifact_id`. Compare the file's SHA-256 with the entry's `sha256` (or with `github_digest` when GitHub provided one).
+The zip key is `AStrasler/WHOOP-Lens/<workflow>/<run_id>/<artifact_id>-<sanitized_name>.zip`. Characters outside letters, digits, `.`, `_`, and `-` are replaced, so a name with a space or slash will not match the key. Use the manifest field `r2_key` rather than rebuilding it. `run_id` is the Actions run id. `run_number` is only in the manifest. The latest row for a workflow and name is the one with the greatest `run_id`, then the greatest `artifact_id`. Compare the file's SHA-256 with the entry's `sha256` (or with `github_digest` when GitHub provided one).
+
+A hard cap below the 8.5 GB prune trigger stops new uploads before the bucket can cross that trigger. Objects already stored are still pruned when the listing is over 8.5 GB. Lower `SIZE_TRIGGER_BYTES` together with the hard cap when both should move.
 
 Root `index.json` has the same entry shape for every configured repository, plus `last_run` counts from the most recent write.
 

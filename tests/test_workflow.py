@@ -15,4 +15,5 @@ def test_archive_workflow_is_free_tier_and_does_not_touch_releases() -> None:
     assert "actions/cache" not in lowered
     assert "GH_ARTIFACTS_PAT" in text
     assert "vars.DELETE_FROM_GITHUB || 'false'" in text
-    assert "default: false" in text
+    delete_input = text.split("delete_from_github:", 1)[1].split("dry_run:", 1)[0]
+    assert "default: false" in delete_input

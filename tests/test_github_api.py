@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -54,6 +55,58 @@ def test_download_strips_authorization_on_redirect() -> None:
     assert opener.seen[0][1] == "Bearer secret-token-value"
     assert opener.seen[1][0] == "https://example-bucket.r2.cloudflarestorage.com/blob"
     assert opener.seen[1][1] is None
+
+
+def test_default_opener_returns_a_redirect_instead_of_following_it() -> None:
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            seen.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1/should-not-be-fetched")
+            self.end_headers()
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        client = GitHubApi("secret-token-value")
+
+        def allow(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        import archiver.github_api as github_api
+
+        original = github_api.validate_github_request
+        github_api.validate_github_request = allow  # type: ignore[assignment]
+        try:
+            status, headers, _body = client._request(
+                "GET",
+                f"http://127.0.0.1:{port}/repos/AStrasler/WHOOP-Lens/actions/artifacts/11/zip",
+                auth=True,
+            )
+        finally:
+            github_api.validate_github_request = original  # type: ignore[assignment]
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+    assert status == 302
+    assert headers.get("Location") == "http://127.0.0.1/should-not-be-fetched"
+    assert seen == ["/repos/AStrasler/WHOOP-Lens/actions/artifacts/11/zip"]
+
+
+def test_server_error_ignores_rate_limit_reset() -> None:
+    client = GitHubApi("secret-token-value", sleeper=lambda _seconds: None)
+    headers = {"X-RateLimit-Reset": str(int(time.time()) + 10_000), "X-RateLimit-Remaining": "0"}
+    assert client._retry_delay(headers, 0, 502) == 1.0
+    assert client._retry_delay(headers, 0, 429) > 1.0
 
 
 def test_token_is_not_sent_to_another_host() -> None:

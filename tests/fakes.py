@@ -76,6 +76,7 @@ class FakeR2:
     def put_bytes(self, key: str, data: bytes, metadata: dict[str, str] | None = None) -> None:
         self.puts.append(key)
         self.objects[key] = data
+        self.metadata.pop(key, None)
         if metadata:
             self.metadata[key] = {str(name).lower(): str(value) for name, value in metadata.items()}
 

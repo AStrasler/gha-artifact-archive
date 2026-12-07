@@ -92,12 +92,10 @@ def test_hard_cap_cannot_be_configured_above_9_5_gb(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("SIZE_HARD_CAP_BYTES", str(20_000_000_000))
     settings = load_settings()
     assert settings.size_hard_cap_bytes == MAX_HARD_CAP_BYTES
-    report = run_archive(
-        *_empty_clients(),
-        _settings(size_hard_cap_bytes=20_000_000_000),
-        NOW,
-    )
+    clamped = _settings(size_hard_cap_bytes=20_000_000_000)
+    report = run_archive(*_empty_clients(), clamped, NOW)
     assert report.errors == []
+    assert clamped.size_hard_cap_bytes == MAX_HARD_CAP_BYTES
 
 
 def test_manifest_write_failure_is_recorded_and_the_next_artifact_still_runs() -> None:
@@ -153,6 +151,7 @@ def test_failed_prune_delete_keeps_the_bytes_in_the_total() -> None:
     r2.fail_deletes.add(entries[0].r2_key)
     report = run_archive(github, r2, settings, NOW)
     assert entries[0].r2_key in r2.objects
+    assert entries[0].r2_key not in report.pruned_size
     assert report.occupied_bytes == len(old) + len(new)
 
 
@@ -377,6 +376,17 @@ def test_workflow_lookup_is_cached_for_artifacts_in_the_same_run() -> None:
     r2 = FakeR2()
     run_archive(github, r2, _settings(), NOW)
     assert github.run_lookups == [(REPO, 300)]
+
+
+def test_replacing_an_existing_object_does_not_double_count_the_cap() -> None:
+    github, _payloads = _world([(11, 300, 7, "evidence", b"N" * 450)])
+    r2 = FakeR2()
+    key = f"{REPO}/android-build.yml/300/11-evidence.zip"
+    r2.put_bytes(key, b"O" * 400, metadata={"artifact_id": "11"})
+    report = run_archive(github, r2, _settings(size_hard_cap_bytes=500), NOW)
+    assert report.copied == [11]
+    assert report.skipped_cap == []
+    assert len(r2.objects[key]) == 450
 
 
 def test_failed_recopy_does_not_delete_the_preexisting_object() -> None:

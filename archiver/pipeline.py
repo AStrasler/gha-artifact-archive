@@ -185,9 +185,9 @@ class _Run:
         for entry in chosen:
             entry.pruned_from_r2 = True
             entry.reason = reason
-            bucket.append(entry.r2_key)
-            print(f"archive: prune {entry.r2_key} {reason}")
             if self.settings.dry_run:
+                bucket.append(entry.r2_key)
+                print(f"archive: prune {entry.r2_key} {reason}")
                 if entry.r2_key in self.listed_sizes:
                     self.total -= self.listed_sizes.pop(entry.r2_key)
                 continue
@@ -199,6 +199,8 @@ class _Run:
             except Exception:
                 self.report.errors.append(f"could not delete pruned object {entry.r2_key}")
                 continue
+            bucket.append(entry.r2_key)
+            print(f"archive: prune {entry.r2_key} {reason}")
             if entry.r2_key in self.listed_sizes:
                 self.total -= self.listed_sizes.pop(entry.r2_key)
         if not self.settings.dry_run:
@@ -279,10 +281,11 @@ class _Run:
         key = self._reserve_key(artifact, workflow)
         if key is None:
             return
-        if self.total + artifact.size > self.settings.size_hard_cap_bytes:
+        projected = self.total - self.listed_sizes.get(key, 0) + artifact.size
+        if projected > self.settings.size_hard_cap_bytes:
             self._skip(artifact, workflow, key, "skipped_cap", self.report.skipped_cap)
             return
-        if self._over_cap(artifact, workflow):
+        if self._over_cap(artifact, workflow, projected):
             self._skip(artifact, workflow, key, "skipped_over_cap", self.report.skipped_over_cap)
             return
         if self._foreign_key(key, artifact.artifact_id):
@@ -479,8 +482,8 @@ class _Run:
             return False
         return True
 
-    def _over_cap(self, artifact: GitHubArtifact, workflow: str) -> bool:
-        if self.total + artifact.size <= self.settings.size_trigger_bytes:
+    def _over_cap(self, artifact: GitHubArtifact, workflow: str, projected: int) -> bool:
+        if projected <= self.settings.size_trigger_bytes:
             return False
         for other in self.resolved:
             if (

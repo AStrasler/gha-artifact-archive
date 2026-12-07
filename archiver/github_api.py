@@ -148,7 +148,7 @@ class GitHubApi:
                 if status in (301, 302, 303, 307, 308):
                     return status, headers, body
                 if attempt < 4 and self._should_retry(status, headers):
-                    self._sleep(self._retry_delay(headers, attempt))
+                    self._sleep(self._retry_delay(headers, attempt, status))
                     continue
                 if status >= 400:
                     return status, headers, self._redact(body)
@@ -174,16 +174,17 @@ class GitHubApi:
             return remaining == "0"
         return False
 
-    def _retry_delay(self, headers: object, attempt: int) -> float:
+    def _retry_delay(self, headers: object, attempt: int, status: int) -> float:
         if headers is not None:
             retry_after = headers.get("Retry-After")  # type: ignore[attr-defined]
             if isinstance(retry_after, str) and retry_after.isdigit():
                 return float(min(int(retry_after), 300))
-            reset = headers.get("X-RateLimit-Reset")  # type: ignore[attr-defined]
-            if isinstance(reset, str) and reset.isdigit():
-                wait = int(reset) - time.time()
-                if wait > 0:
-                    return float(min(wait, 300))
+            if status in (403, 429):
+                reset = headers.get("X-RateLimit-Reset")  # type: ignore[attr-defined]
+                if isinstance(reset, str) and reset.isdigit():
+                    wait = int(reset) - time.time()
+                    if wait > 0:
+                        return float(min(wait, 300))
         return float(min(2**attempt, 30))
 
     def _redact(self, body: bytes) -> bytes:

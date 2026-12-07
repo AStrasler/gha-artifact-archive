@@ -64,8 +64,12 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          DELETE_FROM_GITHUB: ${{ github.event.inputs.delete_from_github || vars.DELETE_FROM_GITHUB || 'false' }}
+          # A dispatch uses only its delete input, so false forces deletes off
+          # even when the repository variable is true. The string "false" must
+          # not fall through that variable. The schedule ignores the input.
+          DELETE_FROM_GITHUB: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.delete_from_github) || (github.event_name != 'workflow_dispatch' && vars.DELETE_FROM_GITHUB) || 'false' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           ARCHIVE_REPOS: ${{ github.event.inputs.repos || '' }}
           MAX_ARTIFACTS: ${{ github.event.inputs.max_artifacts || '0' }}
+          EXCLUDE_WORKFLOWS: ${{ vars.EXCLUDE_WORKFLOWS || '' }}
         run: python3 -m archiver

@@ -27,6 +27,9 @@ MAX_HARD_CAP_BYTES = 9_500_000_000
 DEFAULT_HARD_CAP_BYTES = MAX_HARD_CAP_BYTES
 DEFAULT_RETENTION_DAYS = 120
 DEFAULT_MAX_RUNTIME_SECONDS = 5 * 60 * 60
+# Workflow files whose artifacts stay on GitHub. android-release.yml is small,
+# expires in about two days, and is downloaded again by sign-and-publish.
+DEFAULT_EXCLUDE_WORKFLOWS = ("android-release.yml",)
 ALLOWED_REPOS = (
     "AStrasler/WHOOP-Lens",
     "AStrasler/Raven",
@@ -45,6 +48,7 @@ class Settings:
     size_trigger_bytes: int = DEFAULT_SIZE_TRIGGER_BYTES
     size_target_bytes: int = DEFAULT_SIZE_TARGET_BYTES
     size_hard_cap_bytes: int = DEFAULT_HARD_CAP_BYTES
+    exclude_workflows: tuple[str, ...] = DEFAULT_EXCLUDE_WORKFLOWS
     deadline: datetime | None = None
 
 
@@ -129,6 +133,7 @@ def load_settings() -> Settings:
         MAX_HARD_CAP_BYTES,
     )
     max_artifacts = env_int("MAX_ARTIFACTS", 0)
+    exclude_workflows = _exclude_workflows()
     _reject_negative(
         RETENTION_DAYS=retention_days,
         SIZE_TRIGGER_BYTES=size_trigger_bytes,
@@ -145,8 +150,20 @@ def load_settings() -> Settings:
         size_trigger_bytes=size_trigger_bytes,
         size_target_bytes=size_target_bytes,
         size_hard_cap_bytes=size_hard_cap_bytes,
+        exclude_workflows=exclude_workflows,
         deadline=deadline,
     )
+
+
+def _exclude_workflows() -> tuple[str, ...]:
+    """Built-in exclusions always apply. EXCLUDE_WORKFLOWS only adds names."""
+    names = list(DEFAULT_EXCLUDE_WORKFLOWS)
+    raw = os.environ.get("EXCLUDE_WORKFLOWS") or ""
+    for part in raw.split(","):
+        name = part.strip()
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
 
 
 def _reject_negative(**values: int) -> None:

@@ -66,6 +66,7 @@ def _world(
         runs[(REPO, run_id)] = WorkflowRun(
             workflow=workflows.get(run_id, WORKFLOW),
             run_number=run_number,
+            status="completed",
         )
     return FakeGitHub(artifacts, payloads, runs), payloads
 

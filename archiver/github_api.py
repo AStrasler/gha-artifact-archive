@@ -52,7 +52,7 @@ class GitHubApi:
         return artifacts
 
     def get_workflow_run(self, repo: str, run_id: int) -> WorkflowRun:
-        """Read the workflow file path and run number. Nothing else on the run."""
+        """Read the workflow file path, run number, and status. Nothing else on the run."""
         if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
             raise GitHubError("workflow run id must be a positive integer")
         payload = self._json("GET", f"/repos/{repo}/actions/runs/{run_id}")
@@ -60,9 +60,11 @@ class GitHubApi:
         if not isinstance(path, str) or not path.strip():
             raise GitHubError("workflow run has no file path")
         number = payload.get("run_number")
+        status = payload.get("status")
         return WorkflowRun(
             workflow=workflow_name(path),
             run_number=int(number) if isinstance(number, int) and not isinstance(number, bool) else 0,
+            status=status.strip().lower() if isinstance(status, str) else "",
         )
 
     def download_zip(self, repo: str, artifact_id: int) -> bytes:

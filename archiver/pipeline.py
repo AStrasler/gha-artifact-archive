@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from archiver.config import MAX_HARD_CAP_BYTES, Settings
-from archiver.decide import plan_age_prune, plan_size_prune
+from archiver.decide import plan_age_prune, plan_size_prune, version_rank
 from archiver.errors import BucketUnavailable, ManifestError
 from archiver.hashing import check_digest, sha256_hex
 from archiver.keys import UnsafeName, object_key
@@ -37,6 +37,7 @@ class Report:
     copied: list[int] = field(default_factory=list)
     deleted: list[int] = field(default_factory=list)
     skipped_over_cap: list[int] = field(default_factory=list)
+    skipped_budget: list[int] = field(default_factory=list)
     skipped_cap: list[int] = field(default_factory=list)
     skipped_verified: list[int] = field(default_factory=list)
     skipped_expired: list[int] = field(default_factory=list)
@@ -238,7 +239,10 @@ class _Run:
             artifact.workflow = workflow
             artifact.run_number = getattr(run, "run_number", None)
             self.resolved.append(artifact)
-        self.resolved.sort(key=lambda item: (item.run_id, item.artifact_id), reverse=True)
+        self.resolved.sort(
+            key=lambda item: version_rank(item.run_id, item.created_at, item.artifact_id),
+            reverse=True,
+        )
 
     def _copy_pending(self) -> None:
         for artifact in self.resolved:
@@ -278,6 +282,10 @@ class _Run:
         if not workflow:
             self._mark_workflow_unknown(artifact)
             return
+        if workflow in self.settings.exclude_workflows:
+            key = self._reserve_key(artifact, workflow) or ""
+            self._skip(artifact, workflow, key, "skipped_excluded_workflow", None)
+            return
         key = self._reserve_key(artifact, workflow)
         if key is None:
             return
@@ -287,6 +295,9 @@ class _Run:
             return
         if self._over_cap(artifact, workflow, projected):
             self._skip(artifact, workflow, key, "skipped_over_cap", self.report.skipped_over_cap)
+            return
+        if self.total > self.settings.size_target_bytes and not self._is_newest(artifact):
+            self._skip(artifact, workflow, key, "skipped_budget", self.report.skipped_budget)
             return
         if self._foreign_key(key, artifact.artifact_id):
             self.report.errors.append(
@@ -442,6 +453,8 @@ class _Run:
                 continue
             if not self._r2_hash_matches(entry):
                 continue
+            if not self._delete_allowed(entry):
+                continue
             if self.settings.dry_run:
                 self.report.deleted.append(entry.artifact_id)
                 print(f"archive: delete {entry.repo} {entry.artifact_id}")
@@ -485,13 +498,14 @@ class _Run:
     def _over_cap(self, artifact: GitHubArtifact, workflow: str, projected: int) -> bool:
         if projected <= self.settings.size_trigger_bytes:
             return False
+        mine = version_rank(artifact.run_id, artifact.created_at, artifact.artifact_id)
         for other in self.resolved:
             if (
                 other.artifact_id != artifact.artifact_id
                 and other.repo == artifact.repo
                 and other.workflow == workflow
                 and other.name == artifact.name
-                and other.run_id > artifact.run_id
+                and version_rank(other.run_id, other.created_at, other.artifact_id) > mine
             ):
                 return True
         for entry in self._stored():
@@ -499,10 +513,52 @@ class _Run:
                 entry.repo == artifact.repo
                 and entry.workflow == workflow
                 and entry.name == artifact.name
-                and entry.run_id > artifact.run_id
+                and version_rank(entry.run_id, entry.artifact_created_at, entry.artifact_id) > mine
             ):
                 return True
         return False
+
+    def _is_newest(self, artifact: GitHubArtifact) -> bool:
+        """True when no other build of this repo, workflow, and name is newer."""
+        workflow = artifact.workflow or ""
+        mine = version_rank(artifact.run_id, artifact.created_at, artifact.artifact_id)
+        for other in self.resolved:
+            if other.artifact_id == artifact.artifact_id:
+                continue
+            if other.repo != artifact.repo or other.workflow != workflow or other.name != artifact.name:
+                continue
+            if version_rank(other.run_id, other.created_at, other.artifact_id) > mine:
+                return False
+        for entry in self._stored():
+            if entry.repo != artifact.repo or entry.workflow != workflow or entry.name != artifact.name:
+                continue
+            if version_rank(entry.run_id, entry.artifact_created_at, entry.artifact_id) > mine:
+                return False
+        return True
+
+    def _delete_allowed(self, entry: Entry) -> bool:
+        """Re-check the live run before removing a GitHub artifact.
+
+        Excluded workflows stay on GitHub. A run that is not completed, or a
+        status lookup that fails, is skipped rather than deleted.
+        """
+        if entry.workflow in self.settings.exclude_workflows:
+            print(f"archive: keep {entry.artifact_id} excluded workflow {entry.workflow}")
+            return False
+        try:
+            live = self.github.get_workflow_run(entry.repo, entry.run_id)  # type: ignore[attr-defined]
+        except Exception:
+            self.report.errors.append(
+                f"refusing to delete GitHub artifact {entry.artifact_id}; workflow run lookup failed"
+            )
+            return False
+        if live.workflow in self.settings.exclude_workflows:
+            print(f"archive: keep {entry.artifact_id} excluded workflow {live.workflow}")
+            return False
+        if (live.status or "").lower() != "completed":
+            print(f"archive: keep {entry.artifact_id} run status {live.status or 'unknown'}")
+            return False
+        return True
 
     def _budget_exhausted(self) -> bool:
         deadline = self.settings.deadline
@@ -655,6 +711,7 @@ class _Run:
             "copied": len(self.report.copied),
             "deleted": len(self.report.deleted),
             "skipped_over_cap": len(self.report.skipped_over_cap),
+            "skipped_budget": len(self.report.skipped_budget),
             "skipped_cap": len(self.report.skipped_cap),
             "orphans": len(self.report.orphans),
             "skipped_expired": len(self.report.skipped_expired),
@@ -692,6 +749,7 @@ class _Run:
             f"skipped_verified={len(self.report.skipped_verified)} "
             f"skipped_expired={len(self.report.skipped_expired)} "
             f"skipped_over_cap={len(self.report.skipped_over_cap)} "
+            f"skipped_budget={len(self.report.skipped_budget)} "
             f"skipped_cap={len(self.report.skipped_cap)} "
             f"orphans={len(self.report.orphans)} "
             f"mismatches={len(self.report.mismatches)} "

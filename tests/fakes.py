@@ -22,6 +22,7 @@ class FakeGitHub:
         self.downloads: list[int] = []
         self.listed: list[str] = []
         self.run_lookups: list[tuple[str, int]] = []
+        self.fail_run_after: int | None = None
 
     def list_artifacts(self, repo: str) -> list[GitHubArtifact]:
         self.listed.append(repo)
@@ -29,6 +30,8 @@ class FakeGitHub:
 
     def get_workflow_run(self, repo: str, run_id: int) -> WorkflowRun:
         self.run_lookups.append((repo, run_id))
+        if self.fail_run_after is not None and len(self.run_lookups) > self.fail_run_after:
+            raise RuntimeError("lookup failed")
         return self.runs[(repo, run_id)]
 
     def download_zip(self, repo: str, artifact_id: int) -> bytes:

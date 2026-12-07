@@ -68,4 +68,5 @@ jobs:
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           ARCHIVE_REPOS: ${{ github.event.inputs.repos || '' }}
           MAX_ARTIFACTS: ${{ github.event.inputs.max_artifacts || '0' }}
+          EXCLUDE_WORKFLOWS: ${{ vars.EXCLUDE_WORKFLOWS || '' }}
         run: python3 -m archiver

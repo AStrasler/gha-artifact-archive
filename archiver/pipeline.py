@@ -509,7 +509,17 @@ class _Run:
         return deadline is not None and datetime.now(timezone.utc) >= deadline
 
     def _mark_workflow_unknown(self, artifact: GitHubArtifact) -> None:
-        """Do not archive or group an artifact whose workflow file could not be read."""
+        """Skip an artifact whose workflow file could not be read.
+
+        An existing manifest row is left unchanged. A failed lookup is a run
+        error, and other artifacts are still processed.
+        """
+        self.report.errors.append(
+            f"workflow lookup failed for {artifact.repo} artifact {artifact.artifact_id}"
+        )
+        print(f"archive: skip {artifact.artifact_id} workflow_unknown")
+        if self._find(artifact) is not None:
+            return
         self._upsert(
             self._entry(
                 artifact,
@@ -519,7 +529,6 @@ class _Run:
                 reason="workflow_unknown",
             )
         )
-        print(f"archive: skip {artifact.artifact_id} workflow_unknown")
         if not self.settings.dry_run:
             self._persist()
 

@@ -360,10 +360,44 @@ def test_failed_workflow_lookup_skips_the_artifact_and_leaves_it_on_github() -> 
     assert report.copied == []
     assert github.deleted == []
     stored = _entry(r2, 11)
+    assert report.ok is False
     assert stored["reason"] == "workflow_unknown"
     assert stored["verified"] is False
     assert "unknown-workflow" not in stored["r2_key"]
     assert stored["deleted_from_github"] is False
+
+
+def test_failed_lookup_does_not_overwrite_a_verified_manifest_row() -> None:
+    payload = b"already-verified"
+    github, _payloads = _world([(11, 300, 7, "evidence", payload)])
+    r2 = FakeR2()
+    first = run_archive(github, r2, _settings(delete_from_github=False), NOW)
+    assert first.ok
+    original = dict(_entry(r2, 11))
+    assert original["verified"] is True
+    assert original["r2_key"]
+    github.runs.pop((REPO, 300))
+    other, other_payloads = _world([(12, 400, 8, "other", b"still-copied")])
+    github.artifacts.extend(other.artifacts)
+    github.runs.update(other.runs)
+    github.payloads.update(other_payloads)
+
+    second = run_archive(github, r2, _settings(delete_from_github=True), NOW)
+
+    assert second.ok is False
+    assert any("workflow lookup failed" in error for error in second.errors)
+    kept = _entry(r2, 11)
+    assert kept["verified"] is True
+    assert kept["workflow"] == original["workflow"]
+    assert kept["r2_key"] == original["r2_key"]
+    assert kept["reason"] == original["reason"]
+    repo_index = r2.get_json(f"{REPO}/index.json")
+    assert repo_index is not None
+    repo_row = next(row for row in repo_index["entries"] if row["artifact_id"] == 11)
+    assert repo_row["verified"] is True
+    assert repo_row["r2_key"] == original["r2_key"]
+    assert _entry(r2, 12)["verified"] is True
+    assert 11 not in github.deleted
 
 
 def test_workflow_lookup_is_cached_for_artifacts_in_the_same_run() -> None:

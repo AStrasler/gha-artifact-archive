@@ -156,11 +156,14 @@ def load_settings() -> Settings:
 
 
 def _exclude_workflows() -> tuple[str, ...]:
-    raw = os.environ.get("EXCLUDE_WORKFLOWS")
-    if raw is None or not raw.strip():
-        return DEFAULT_EXCLUDE_WORKFLOWS
-    names = tuple(part.strip() for part in raw.split(",") if part.strip())
-    return names or DEFAULT_EXCLUDE_WORKFLOWS
+    """Built-in exclusions always apply. EXCLUDE_WORKFLOWS only adds names."""
+    names = list(DEFAULT_EXCLUDE_WORKFLOWS)
+    raw = os.environ.get("EXCLUDE_WORKFLOWS") or ""
+    for part in raw.split(","):
+        name = part.strip()
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
 
 
 def _reject_negative(**values: int) -> None:

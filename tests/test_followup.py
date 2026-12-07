@@ -124,13 +124,15 @@ def test_above_prune_target_only_the_newest_name_is_copied() -> None:
     assert f"{REPO}/android-build.yml/100/9-evidence.zip" not in r2.objects
 
 
-def test_exclude_list_defaults_to_android_release_and_can_be_replaced(
+def test_exclude_workflows_adds_to_the_builtin_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("EXCLUDE_WORKFLOWS", raising=False)
     assert load_settings().exclude_workflows == ("android-release.yml",)
-    monkeypatch.setenv("EXCLUDE_WORKFLOWS", "nightly.yml, android-release.yml")
-    assert load_settings().exclude_workflows == ("nightly.yml", "android-release.yml")
+    monkeypatch.setenv("EXCLUDE_WORKFLOWS", "foo.yml")
+    assert load_settings().exclude_workflows == ("android-release.yml", "foo.yml")
+    monkeypatch.setenv("EXCLUDE_WORKFLOWS", "nightly.yml, android-release.yml, nightly.yml")
+    assert load_settings().exclude_workflows == ("android-release.yml", "nightly.yml")
     monkeypatch.setenv("EXCLUDE_WORKFLOWS", "   ")
     assert load_settings().exclude_workflows == ("android-release.yml",)
 

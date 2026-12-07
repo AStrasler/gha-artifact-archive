@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from archiver.manifest import parse_time
 from archiver.model import Entry
@@ -17,14 +17,25 @@ def _live(entries: list[Entry]) -> list[Entry]:
     return [entry for entry in entries if entry.verified and not entry.pruned_from_r2]
 
 
-def version_rank(run_id: int, created_at: str | None, artifact_id: int) -> tuple[int, str, int]:
+def created_instant(created_at: str | None) -> datetime:
+    """UTC instant for a GitHub timestamp. Missing or unparseable values are oldest."""
+    if not created_at or not created_at.strip():
+        return datetime.min.replace(tzinfo=timezone.utc)
+    try:
+        return parse_time(created_at)
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def version_rank(run_id: int, created_at: str | None, artifact_id: int) -> tuple[int, datetime, int]:
     """Order a build within one artifact name.
 
     The greatest run id is newest. The same run id uses the artifact's
-    created_at, which sorts as UTC text. A missing timestamp is older than any
+    created_at as a UTC instant, so `Z`, offsets, and fractional seconds for
+    the same moment tie. A missing or unparseable timestamp is older than any
     real one. The artifact id breaks a remaining tie so the choice is stable.
     """
-    return (int(run_id), created_at or "", int(artifact_id))
+    return (int(run_id), created_instant(created_at), int(artifact_id))
 
 
 def latest_ids(entries: list[Entry]) -> set[tuple[str, int]]:

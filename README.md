@@ -61,9 +61,9 @@ Each entry has:
 | `sha256` | Hex digest of the zip this job hashed |
 | `artifact_created_at` | When GitHub created the artifact |
 
-`reason` is one of `copied`, `copied_and_deleted`, `delete_failed`, `github_digest_mismatch`, `github_size_mismatch`, `unrecognized_digest`, `r2_size_mismatch`, `r2_hash_mismatch`, `skipped_over_cap`, `skipped_cap`, `unsafe_name`, `key_collision`, `manifest_write_failed`, `pruned_retention_120d`, or `pruned_size_guard`.
+`reason` is one of `copied`, `copied_and_deleted`, `delete_failed`, `github_digest_mismatch`, `github_size_mismatch`, `unrecognized_digest`, `r2_size_mismatch`, `r2_hash_mismatch`, `skipped_over_cap`, `skipped_cap`, `skipped_budget`, `skipped_excluded_workflow`, `unsafe_name`, `key_collision`, `manifest_write_failed`, `workflow_unknown`, `pruned_retention_120d`, or `pruned_size_guard`.
 
-`verified: false` means the zip is not a keeper in R2. `skipped_over_cap` and `skipped_cap` rows were left on GitHub on purpose.
+`verified: false` means the zip is not a keeper in R2. `skipped_over_cap`, `skipped_cap`, `skipped_budget`, and `skipped_excluded_workflow` rows were left on GitHub on purpose.
 
 ## What one run does
 
@@ -72,12 +72,12 @@ Each entry has:
 3. Skip expired artifacts, and skip artifacts whose manifest row is already `verified` and still in the bucket.
 4. Skip an artifact when copying it would push the bucket **over 9.5 GB** (`skipped_cap`), including a latest build with a unique name. The GitHub artifact is **not** deleted, and a latest build is never pruned to make room. This ceiling can be lowered with `SIZE_HARD_CAP_BYTES` and is never raised above 9.5 GB. Bucket bytes start from a `ListObjectsV2` sum, which includes objects that are not in the manifest. Those orphans are logged and left in place.
 5. Skip an **older** artifact when a newer one of the same repo, workflow, and name exists and copying it would push R2 **over 8.5 GB**. The skip is recorded as `skipped_over_cap`. The GitHub artifact is **not** deleted.
-6. While the bucket is **above the 8.0 GB prune target**, copy only the newest build of each repo, workflow, and artifact name (`skipped_budget`). Newest is the greatest run id. The same run id uses the artifact's `created_at`, then the artifact id. This stops a night from refilling older builds that the size prune would delete back down to 8.0 GB. The 9.5 GB hard cap still applies, and a newest build is still copied.
+6. While the bucket is **above the 8.0 GB prune target**, copy only the newest build of each repo, workflow, and artifact name (`skipped_budget`). Newest is the greatest run id. The same run id uses the artifact's `created_at` as a UTC instant, then the artifact id. A missing or unparseable timestamp is older than any real one. This stops a night from refilling older builds that the size prune would delete back down to 8.0 GB. A newest build skips only this budget rule. The 9.5 GB hard cap still applies, so a newest build is skipped as `skipped_cap` when that copy would pass 9.5 GB.
 7. A row with `pruned_from_r2: true` is not copied again, even if GitHub still has the artifact. A verified row whose object is missing from the bucket is not treated as already archived.
 8. Skip workflows on the exclude list. The default is `android-release.yml` (`EXCLUDE_WORKFLOWS` can change it). Those artifacts are small and GitHub keeps them for about two days. The sign-and-publish job downloads `android-unsigned-<sha>` from that same run after an environment approval, so the GitHub copy has to stay. They are not copied to R2, and a row that was archived earlier is never deleted from GitHub.
 9. Otherwise download the zip, hash it, and compare it with the GitHub digest. If GitHub sent no digest, the local SHA-256 is the fallback. A blank or non-SHA-256 digest is a mismatch. Upload to R2 with the artifact id in object metadata, check `HeadObject` size, download the object again, and hash it again. Re-copying an existing key changes the accounted size by the difference only.
 10. On any mismatch, delete the bad R2 upload if one was written, keep the GitHub artifact, and record the reason. A manifest write failure is recorded and the run continues with the next artifact; the GitHub artifact is kept.
-11. Optionally delete the GitHub artifact. On a later run that still has to delete, the artifact must be in this run's listing for a configured repository, with the same id and digest, and a fresh download from R2 must match the recorded SHA-256. The live workflow run is read again at delete time and must have status `completed`. Any other status (`in_progress`, `queued`, `waiting`, `pending`, `requested`, `action_required`, and so on) is kept. If that lookup fails, the artifact is kept. Expired artifacts are not counted as deleted. A one-repository run does not delete artifacts that belong to other repositories. Excluded workflows are not deleted.
+11. Optionally delete the GitHub artifact. On a later run that still has to delete, the artifact must be in this run's listing for a configured repository, with the same id and digest, and a fresh download from R2 must match the recorded SHA-256. The live workflow run is read again at delete time. Deletion uses the run's `status`, not its `conclusion`, and `status` must be exactly `completed`. A finished run stays `completed` when the conclusion is `failure` or `cancelled`, so those artifacts may be deleted. Any other status (`in_progress`, `queued`, `waiting`, `pending`, `requested`, `action_required`, `failure`, `cancelled`, a blank value, or an unknown string) is kept. A missing status is unknown and is kept. If that lookup fails, the artifact is kept. Excluded and unfinished artifacts are skipped before the R2 object is downloaded again. Expired artifacts are not counted as deleted. A one-repository run does not delete artifacts that belong to other repositories. Excluded workflows are not deleted.
 
 Deletes are off by default (`copied`, `deleted_from_github: false`). Review `index.json`, then turn deletes on. The next run does not download the zip from GitHub again. It re-reads the R2 object and checks the recorded SHA-256 before deleting. It does not delete a GitHub artifact whose R2 object was just pruned. A failed R2 delete leaves those bytes in the size total.
 
@@ -87,7 +87,7 @@ A dispatch **dry run** reads GitHub and R2, logs each planned copy, skip, prune,
 
 Sizes are decimal gigabytes, matching Cloudflare R2 billing (`1 GB = 1,000,000,000` bytes). The free tier is 10 GB.
 
-1. **Age.** Delete an object older than 120 days (measured from `copied_at`) only when a newer object exists in the same repo + workflow + artifact-name group. The latest object in a group is never deleted, however old it is. Latest means the greatest run id; the same run id uses the artifact's `created_at`, then the artifact id. An object copied exactly 120 days ago is kept.
+1. **Age.** Delete an object older than 120 days (measured from `copied_at`) only when a newer object exists in the same repo + workflow + artifact-name group. The latest object in a group is never deleted, however old it is. Latest means the greatest run id; the same run id uses the artifact's `created_at` as a UTC instant, then the artifact id. An object copied exactly 120 days ago is kept.
 2. **Size.** If the bucket is **over 8.5 GB**, delete the oldest objects that are not the latest in their group until usage is **at or under 8.0 GB**. If only latest builds are left and usage is still high, stop and say so. A latest build is never deleted to satisfy the cap. The 9.5 GB hard cap stops a new upload before the copy; it does not replace this prune.
 
 Both rules update the manifest (`pruned_from_r2` and `reason`) before the object is removed. The latest build of each name is still archived even when that copy is what crosses 8.5 GB. Older builds that would cross it are skipped and stay on GitHub.
@@ -168,9 +168,25 @@ Use the same kind of R2 token (Object Read is enough for a consumer). From `AStr
 
 ```python
 import json
+from datetime import datetime, timezone
 
 import boto3
 from botocore.config import Config
+
+
+def created_instant(value: str | None) -> datetime:
+    if not value or not value.strip():
+        return datetime.min.replace(tzinfo=timezone.utc)
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 s3 = boto3.client(
     "s3",
@@ -197,10 +213,10 @@ latest: dict[tuple[str, str], dict] = {}
 for entry in available:
     group = (entry["workflow"], entry["name"])
     current = latest.get(group)
-    rank = (entry["run_id"], entry.get("artifact_created_at") or "", entry["artifact_id"])
+    rank = (entry["run_id"], created_instant(entry.get("artifact_created_at")), entry["artifact_id"])
     if current is None or rank > (
         current["run_id"],
-        current.get("artifact_created_at") or "",
+        created_instant(current.get("artifact_created_at")),
         current["artifact_id"],
     ):
         latest[group] = entry
@@ -210,7 +226,7 @@ for entry in latest.values():
     s3.download_file(bucket, entry["r2_key"], destination)
 ```
 
-The zip key is `AStrasler/WHOOP-Lens/<workflow>/<run_id>/<artifact_id>-<sanitized_name>.zip`. Characters outside letters, digits, `.`, `_`, and `-` are replaced, so a name with a space or slash will not match the key. Use the manifest field `r2_key` rather than rebuilding it. `run_id` is the Actions run id. `run_number` is only in the manifest. The latest row for a workflow and name is the one with the greatest `run_id`, then the later `artifact_created_at`, then the greatest `artifact_id`. Compare the file's SHA-256 with the entry's `sha256` (or with `github_digest` when GitHub provided one).
+The zip key is `AStrasler/WHOOP-Lens/<workflow>/<run_id>/<artifact_id>-<sanitized_name>.zip`. Characters outside letters, digits, `.`, `_`, and `-` are replaced, so a name with a space or slash will not match the key. Use the manifest field `r2_key` rather than rebuilding it. `run_id` is the Actions run id. `run_number` is only in the manifest. The latest row for a workflow and name is the one with the greatest `run_id`, then the later `artifact_created_at` compared as a UTC instant, then the greatest `artifact_id`. Compare the file's SHA-256 with the entry's `sha256` (or with `github_digest` when GitHub provided one).
 
 A hard cap below the 8.5 GB prune trigger stops new uploads before the bucket can cross that trigger. Objects already stored are still pruned when the listing is over 8.5 GB. Lower `SIZE_TRIGGER_BYTES` together with the hard cap when both should move.
 

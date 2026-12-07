@@ -11,7 +11,7 @@ from archiver.errors import ManifestError
 class WorkflowRun:
     workflow: str
     run_number: int
-    status: str = "completed"
+    status: str = ""
 
 
 @dataclass

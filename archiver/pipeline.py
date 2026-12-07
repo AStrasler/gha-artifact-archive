@@ -451,9 +451,9 @@ class _Run:
             current = listed.get((entry.repo, entry.artifact_id))
             if current is None or (current.digest or None) != (entry.github_digest or None):
                 continue
-            if not self._r2_hash_matches(entry):
-                continue
             if not self._delete_allowed(entry):
+                continue
+            if not self._r2_hash_matches(entry):
                 continue
             if self.settings.dry_run:
                 self.report.deleted.append(entry.artifact_id)
@@ -495,32 +495,8 @@ class _Run:
             return False
         return True
 
-    def _over_cap(self, artifact: GitHubArtifact, workflow: str, projected: int) -> bool:
-        if projected <= self.settings.size_trigger_bytes:
-            return False
-        mine = version_rank(artifact.run_id, artifact.created_at, artifact.artifact_id)
-        for other in self.resolved:
-            if (
-                other.artifact_id != artifact.artifact_id
-                and other.repo == artifact.repo
-                and other.workflow == workflow
-                and other.name == artifact.name
-                and version_rank(other.run_id, other.created_at, other.artifact_id) > mine
-            ):
-                return True
-        for entry in self._stored():
-            if (
-                entry.repo == artifact.repo
-                and entry.workflow == workflow
-                and entry.name == artifact.name
-                and version_rank(entry.run_id, entry.artifact_created_at, entry.artifact_id) > mine
-            ):
-                return True
-        return False
-
-    def _is_newest(self, artifact: GitHubArtifact) -> bool:
-        """True when no other build of this repo, workflow, and name is newer."""
-        workflow = artifact.workflow or ""
+    def _has_newer(self, artifact: GitHubArtifact, workflow: str) -> bool:
+        """True when another live build of this repo, workflow, and name ranks newer."""
         mine = version_rank(artifact.run_id, artifact.created_at, artifact.artifact_id)
         for other in self.resolved:
             if other.artifact_id == artifact.artifact_id:
@@ -528,19 +504,32 @@ class _Run:
             if other.repo != artifact.repo or other.workflow != workflow or other.name != artifact.name:
                 continue
             if version_rank(other.run_id, other.created_at, other.artifact_id) > mine:
-                return False
+                return True
         for entry in self._stored():
+            if entry.artifact_id == artifact.artifact_id:
+                continue
             if entry.repo != artifact.repo or entry.workflow != workflow or entry.name != artifact.name:
                 continue
             if version_rank(entry.run_id, entry.artifact_created_at, entry.artifact_id) > mine:
-                return False
-        return True
+                return True
+        return False
+
+    def _over_cap(self, artifact: GitHubArtifact, workflow: str, projected: int) -> bool:
+        if projected <= self.settings.size_trigger_bytes:
+            return False
+        return self._has_newer(artifact, workflow)
+
+    def _is_newest(self, artifact: GitHubArtifact) -> bool:
+        """True when no other build of this repo, workflow, and name is newer."""
+        return not self._has_newer(artifact, artifact.workflow or "")
 
     def _delete_allowed(self, entry: Entry) -> bool:
         """Re-check the live run before removing a GitHub artifact.
 
-        Excluded workflows stay on GitHub. A run that is not completed, or a
-        status lookup that fails, is skipped rather than deleted.
+        Excluded workflows stay on GitHub. Deletion requires status exactly
+        `completed`. That is the run status, not the conclusion, so a finished
+        failure or cancellation may still be deleted. Any other status, a
+        missing status, or a lookup failure is skipped rather than deleted.
         """
         if entry.workflow in self.settings.exclude_workflows:
             print(f"archive: keep {entry.artifact_id} excluded workflow {entry.workflow}")

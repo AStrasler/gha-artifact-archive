@@ -1,11 +1,10 @@
 """Delete guards and the copy budget that stops nightly refill."""
 
-from datetime import timedelta
-
 import pytest
 
 from archiver.config import load_settings
 from archiver.decide import latest_ids
+from archiver.model import WorkflowRun
 from archiver.pipeline import run_archive
 from tests.fakes import FakeR2
 from tests.test_decide import _entry as decide_entry
@@ -48,7 +47,18 @@ def test_fresh_android_release_artifact_is_not_archived() -> None:
 
 @pytest.mark.parametrize(
     "status",
-    ["in_progress", "queued", "waiting", "pending", "requested", "action_required"],
+    [
+        "in_progress",
+        "queued",
+        "waiting",
+        "pending",
+        "requested",
+        "action_required",
+        "failure",
+        "cancelled",
+        "not-a-real-status",
+        "",
+    ],
 )
 def test_unfinished_run_is_not_deleted(status: str) -> None:
     github, _payloads = _world([(11, 300, 7, "evidence", b"apk-bytes")])
@@ -60,7 +70,14 @@ def test_unfinished_run_is_not_deleted(status: str) -> None:
     assert _entry(r2, 11)["deleted_from_github"] is False
 
 
+def test_workflow_run_status_defaults_to_unknown() -> None:
+    assert WorkflowRun(workflow="android-build.yml", run_number=1).status == ""
+
+
 def test_completed_run_is_still_deleted() -> None:
+    """Status `completed` is enough. Conclusion is not consulted, so a finished
+    failure or cancellation is still deletable.
+    """
     github, _payloads = _world([(11, 300, 7, "evidence", b"apk-bytes")])
     github.runs[(REPO, 300)].status = "completed"
     r2 = FakeR2()
@@ -85,7 +102,7 @@ def test_above_prune_target_only_the_newest_name_is_copied() -> None:
     older = b"O" * 200
     github, payloads = _world(
         [
-            (1, 100, 1, "evidence", older),
+            (9, 100, 1, "evidence", older),
             (2, 300, 3, "evidence", newest),
             (4, 400, 4, "apk", b"A" * 50),
         ]
@@ -99,12 +116,12 @@ def test_above_prune_target_only_the_newest_name_is_copied() -> None:
         _settings(size_target_bytes=100, size_trigger_bytes=10_000, size_hard_cap_bytes=10_000),
         NOW,
     )
-    assert 1 not in report.copied
+    assert 9 not in report.copied
     assert report.copied == [4]
-    assert report.skipped_budget == [1]
-    assert _entry(r2, 1)["reason"] == "skipped_budget"
-    assert _entry(r2, 1)["deleted_from_github"] is False
-    assert f"{REPO}/android-build.yml/100/1-evidence.zip" not in r2.objects
+    assert report.skipped_budget == [9]
+    assert _entry(r2, 9)["reason"] == "skipped_budget"
+    assert _entry(r2, 9)["deleted_from_github"] is False
+    assert f"{REPO}/android-build.yml/100/9-evidence.zip" not in r2.objects
 
 
 def test_exclude_list_defaults_to_android_release_and_can_be_replaced(
@@ -140,9 +157,24 @@ def test_custom_exclude_list_skips_that_workflow_only() -> None:
 
 
 def test_same_run_id_newest_breaks_the_tie_with_created_at() -> None:
-    first = decide_entry(1, 50)
-    second = decide_entry(2, 50)
-    first.artifact_created_at = "2026-11-01T00:00:00Z"
-    second.artifact_created_at = "2026-11-02T00:00:00Z"
-    first.copied_at = (NOW - timedelta(days=200)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    assert latest_ids([first, second]) == {("AStrasler/WHOOP-Lens", 2)}
+    later = decide_entry(1, 50)
+    earlier = decide_entry(9, 50)
+    later.artifact_created_at = "2026-11-02T00:00:00Z"
+    earlier.artifact_created_at = "2026-11-01T00:00:00Z"
+    assert latest_ids([later, earlier]) == {("AStrasler/WHOOP-Lens", 1)}
+
+
+def test_equivalent_timestamps_tie_and_the_artifact_id_decides() -> None:
+    low = decide_entry(1, 50)
+    high = decide_entry(9, 50)
+    low.artifact_created_at = "2026-11-01T00:00:00Z"
+    high.artifact_created_at = "2026-11-01T01:00:00+01:00"
+    assert latest_ids([low, high]) == {("AStrasler/WHOOP-Lens", 9)}
+
+
+def test_greater_run_id_beats_a_later_timestamp_and_a_higher_artifact_id() -> None:
+    old_run = decide_entry(9, 10)
+    new_run = decide_entry(1, 20)
+    old_run.artifact_created_at = "2026-12-01T00:00:00Z"
+    new_run.artifact_created_at = "2026-11-01T00:00:00.000Z"
+    assert latest_ids([old_run, new_run]) == {("AStrasler/WHOOP-Lens", 1)}

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from archiver.errors import ManifestError
+
 
 @dataclass
 class WorkflowRun:
@@ -78,14 +80,23 @@ class Entry:
             size=int(raw["size"]),  # type: ignore[arg-type]
             github_digest=raw.get("github_digest"),  # type: ignore[arg-type]
             r2_key=str(raw["r2_key"]),
-            verified=bool(raw["verified"]),
+            verified=_require_bool(raw, "verified"),
             copied_at=raw.get("copied_at"),  # type: ignore[arg-type]
-            deleted_from_github=bool(raw["deleted_from_github"]),
-            pruned_from_r2=bool(raw["pruned_from_r2"]),
+            deleted_from_github=_require_bool(raw, "deleted_from_github"),
+            pruned_from_r2=_require_bool(raw, "pruned_from_r2"),
             reason=raw.get("reason"),  # type: ignore[arg-type]
             sha256=raw.get("sha256"),  # type: ignore[arg-type]
             artifact_created_at=raw.get("artifact_created_at"),  # type: ignore[arg-type]
         )
+
+
+def _require_bool(raw: dict[str, object], field: str) -> bool:
+    value = raw[field]
+    if type(value) is not bool:
+        raise ManifestError(
+            f"index field {field} must be a boolean; refusing to continue"
+        )
+    return value
 
 
 @dataclass(frozen=True)

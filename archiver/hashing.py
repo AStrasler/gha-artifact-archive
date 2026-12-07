@@ -20,8 +20,10 @@ def check_digest(data: bytes, github_digest: str | None) -> tuple[str, str | Non
     SHA-256, or that does not match the bytes, is a failure.
     """
     local = sha256_hex(data)
-    if github_digest is None or str(github_digest).strip() == "":
+    if github_digest is None:
         return local, None
+    if str(github_digest).strip() == "":
+        return local, "unrecognized_digest"
     token = str(github_digest).strip().lower()
     expected = token.split(":", 1)[1] if token.startswith("sha256:") else token
     if _HEX.fullmatch(expected) is None:

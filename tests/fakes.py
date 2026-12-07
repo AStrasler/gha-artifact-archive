@@ -35,14 +35,22 @@ class FakeGitHub:
 
     def delete_artifact(self, repo: str, artifact_id: int) -> None:
         self.deleted.append(artifact_id)
+        self.artifacts = [
+            artifact
+            for artifact in self.artifacts
+            if not (artifact.repo == repo and artifact.artifact_id == artifact_id)
+        ]
 
 
 class FakeR2:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
+        self.metadata: dict[str, dict[str, str]] = {}
         self.head_extra = 0
         self.corrupt_reads = False
         self.bucket_ok = True
+        self.fail_json = False
+        self.fail_deletes: set[str] = set()
         self.puts: list[str] = []
         self.deletes: list[str] = []
 
@@ -59,11 +67,15 @@ class FakeR2:
         return json.loads(raw)
 
     def put_json(self, key: str, payload: dict) -> None:
+        if self.fail_json:
+            raise RuntimeError("manifest write failed")
         self.objects[key] = (json.dumps(payload, indent=2) + "\n").encode()
 
-    def put_bytes(self, key: str, data: bytes) -> None:
+    def put_bytes(self, key: str, data: bytes, metadata: dict[str, str] | None = None) -> None:
         self.puts.append(key)
         self.objects[key] = data
+        if metadata:
+            self.metadata[key] = {str(name).lower(): str(value) for name, value in metadata.items()}
 
     def get_bytes(self, key: str) -> bytes:
         if key not in self.objects:
@@ -78,9 +90,17 @@ class FakeR2:
             raise R2NotFound(key)
         return len(self.objects[key]) + self.head_extra
 
+    def head_metadata(self, key: str) -> dict[str, str]:
+        if key not in self.objects:
+            raise R2NotFound(key)
+        return dict(self.metadata.get(key, {}))
+
     def delete(self, key: str) -> None:
         self.deletes.append(key)
+        if key in self.fail_deletes:
+            raise RuntimeError("delete failed")
         self.objects.pop(key, None)
+        self.metadata.pop(key, None)
 
     def list_objects(self) -> list[ObjectInfo]:
         return [ObjectInfo(key, len(data)) for key, data in sorted(self.objects.items())]

@@ -79,11 +79,15 @@ def plan_size_prune(
         return SizePlan(prune=[], occupied_bytes=total_bytes, still_over=False)
     live = _live(entries)
     keep = latest_ids(live)
-    candidates = [
-        entry
-        for entry in live
-        if (entry.repo, entry.artifact_id) not in keep and entry.copied_at
-    ]
+    candidates: list[Entry] = []
+    for entry in live:
+        if (entry.repo, entry.artifact_id) in keep or not entry.copied_at:
+            continue
+        try:
+            parse_time(entry.copied_at)
+        except ValueError:
+            continue
+        candidates.append(entry)
     candidates.sort(
         key=lambda entry: (parse_time(entry.copied_at or ""), entry.run_id, entry.artifact_id)
     )

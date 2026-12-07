@@ -6,7 +6,7 @@ from pathlib import Path
 def test_archive_workflow_is_free_tier_and_does_not_touch_releases() -> None:
     text = Path(".github/workflows/archive-artifacts.yml").read_text(encoding="utf-8")
     lowered = text.lower()
-    assert "ubuntu-latest" in text
+    assert "runs-on: ubuntu-latest" in text
     assert "workflow_dispatch:" in text
     assert "schedule:" in text
     assert "upload-artifact" not in lowered
@@ -14,4 +14,5 @@ def test_archive_workflow_is_free_tier_and_does_not_touch_releases() -> None:
     assert "/releases" not in lowered
     assert "actions/cache" not in lowered
     assert "GH_ARTIFACTS_PAT" in text
-    assert "DELETE_FROM_GITHUB" in text
+    assert "vars.DELETE_FROM_GITHUB || 'false'" in text
+    assert "default: false" in text

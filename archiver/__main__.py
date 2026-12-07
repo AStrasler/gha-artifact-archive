@@ -12,7 +12,11 @@ from archiver.config import ensure_secrets, load_settings
 def main(argv: list[str] | None = None) -> int:
     del argv
     ensure_secrets()
-    settings = load_settings()
+    try:
+        settings = load_settings()
+    except ValueError as error:
+        print(f"error: {error}. No artifacts were copied or deleted.", file=sys.stderr)
+        return 1
     if not settings.repos:
         print(
             "error: no source repositories configured. No artifacts were copied or deleted.",

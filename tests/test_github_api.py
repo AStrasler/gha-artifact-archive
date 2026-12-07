@@ -13,44 +13,55 @@ from archiver.github_api import GitHubApi
 from archiver.github_scope import FORBIDDEN_GITHUB_PATHS, validate_github_request
 
 
+class _Response:
+    def __init__(self, status: int, headers: dict[str, str], body: bytes) -> None:
+        self.status = status
+        self.headers = headers
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_Response":
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+
+class _Opener:
+    def __init__(self, redirect: str) -> None:
+        self.redirect = redirect
+        self.seen: list[tuple[str, str | None]] = []
+
+    def open(self, request: object, timeout: int = 120) -> _Response:
+        del timeout
+        url = request.full_url  # type: ignore[attr-defined]
+        header = request.get_header("Authorization")  # type: ignore[attr-defined]
+        self.seen.append((url, header))
+        if url.endswith("/zip"):
+            return _Response(302, {"Location": self.redirect}, b"")
+        return _Response(200, {}, b"zip-bytes")
+
+
 def test_download_strips_authorization_on_redirect() -> None:
-    seen: list[tuple[str, str | None]] = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            seen.append((self.path, self.headers.get("Authorization")))
-            if self.path.endswith("/zip"):
-                host, port = self.server.server_address[:2]
-                self.send_response(302)
-                self.send_header("Location", f"http://{host}:{port}/blob")
-                self.end_headers()
-                return
-            body = b"zip-bytes"
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, fmt: str, *args: object) -> None:
-            return
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        port = server.server_address[1]
-        client = GitHubApi("secret-token-value", base_url=f"http://127.0.0.1:{port}")
-        payload = client.download_zip("AStrasler/WHOOP-Lens", 11)
-    finally:
-        server.shutdown()
-        thread.join(timeout=5)
-        server.server_close()
-
+    opener = _Opener("https://example-bucket.r2.cloudflarestorage.com/blob")
+    client = GitHubApi("secret-token-value", opener=opener)
+    payload = client.download_zip("AStrasler/WHOOP-Lens", 11)
     assert payload == b"zip-bytes"
-    assert seen[0][0].endswith("/actions/artifacts/11/zip")
-    assert seen[0][1] == "Bearer secret-token-value"
-    assert seen[1][0] == "/blob"
-    assert seen[1][1] is None
+    assert opener.seen[0][0].endswith("/actions/artifacts/11/zip")
+    assert opener.seen[0][0].startswith("https://api.github.com/")
+    assert opener.seen[0][1] == "Bearer secret-token-value"
+    assert opener.seen[1][0] == "https://example-bucket.r2.cloudflarestorage.com/blob"
+    assert opener.seen[1][1] is None
+
+
+def test_token_is_not_sent_to_another_host() -> None:
+    opener = _Opener("https://example-bucket.r2.cloudflarestorage.com/blob")
+    client = GitHubApi("secret-token-value", base_url="http://127.0.0.1:9", opener=opener)
+    with pytest.raises(GitHubError):
+        client.download_zip("AStrasler/WHOOP-Lens", 11)
+    assert opener.seen == []
 
 
 def test_release_tag_package_and_cache_routes_are_refused() -> None:
@@ -71,57 +82,36 @@ def test_release_tag_package_and_cache_routes_are_refused() -> None:
         ("GET", f"{repo}/actions/runs/9/logs"),
         ("DELETE", f"{repo}/actions/runs/9"),
     ]
+    forbidden.append(("GET", f"{repo}/actions/runs/43819692657"))
+    forbidden.append(("GET", f"{repo}/actions/artifacts/11"))
+    forbidden.append(("GET", "https://github.com/AStrasler/WHOOP-Lens/releases/download/v1/app.apk"))
     for method, url in forbidden:
         with pytest.raises(GitHubError, match="Releases, release assets, tags, packages, and caches"):
-            validate_github_request(method, url)
+            validate_github_request(method, url, authenticated=True)
 
     allowed = [
         ("GET", f"{repo}/actions/artifacts"),
         ("GET", f"{repo}/actions/artifacts/11/zip"),
         ("DELETE", f"{repo}/actions/artifacts/11"),
-        ("GET", f"{repo}/actions/runs/43819692657"),
+        ("GET", "https://api.github.com/repos/tags-sync/app/actions/artifacts"),
     ]
     for method, url in allowed:
-        validate_github_request(method, url)
+        validate_github_request(method, url, authenticated=True)
+    validate_github_request(
+        "GET",
+        "https://example-bucket.r2.cloudflarestorage.com/blob",
+        authenticated=False,
+    )
 
 
 def test_a_redirect_into_release_assets_is_not_followed() -> None:
-    seen: list[str] = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            seen.append(self.path)
-            if self.path.endswith("/zip"):
-                host, port = self.server.server_address[:2]
-                self.send_response(302)
-                location = f"http://{host}:{port}/repos/AStrasler/WHOOP-Lens/releases/assets/99"
-                self.send_header("Location", location)
-                self.end_headers()
-                return
-            body = b"release-asset"
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, fmt: str, *args: object) -> None:
-            return
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        port = server.server_address[1]
-        client = GitHubApi("secret-token-value", base_url=f"http://127.0.0.1:{port}")
-        with pytest.raises(GitHubError):
-            client.download_zip("AStrasler/WHOOP-Lens", 11)
-    finally:
-        server.shutdown()
-        thread.join(timeout=5)
-        server.server_close()
-
-    assert seen == [f"/repos/AStrasler/WHOOP-Lens/actions/artifacts/11/zip"]
-    assert all("/releases" not in path for path in seen)
+    opener = _Opener("https://github.com/AStrasler/WHOOP-Lens/releases/download/v1/app.apk")
+    client = GitHubApi("secret-token-value", opener=opener)
+    with pytest.raises(GitHubError):
+        client.download_zip("AStrasler/WHOOP-Lens", 11)
+    assert len(opener.seen) == 1
+    assert opener.seen[0][0].endswith("/actions/artifacts/11/zip")
+    assert all("/releases" not in url for url, _header in opener.seen)
 
 
 def test_archiver_sources_do_not_build_release_tag_package_or_cache_urls() -> None:

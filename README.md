@@ -6,7 +6,7 @@ The bucket should stay private. This repository is public so the workflow runs o
 
 ## What this job never touches
 
-It archives Actions artifacts only. It does **not** list, download, modify, or delete:
+Authenticated calls go only to `https://api.github.com`, and only to the Actions artifacts API. The zip download follows GitHub's redirect without the token, and that redirect is not allowed to land on `github.com` or `api.github.com`. It does **not** list, download, modify, or delete:
 
 - GitHub **Releases** or **release assets**
 - **tags**
@@ -22,9 +22,8 @@ The HTTP client allows only these GitHub routes, and refuses every other path be
 | `GET` | `/repos/{owner}/{repo}/actions/artifacts` | List Actions artifacts |
 | `GET` | `/repos/{owner}/{repo}/actions/artifacts/{id}/zip` | Download one artifact zip |
 | `DELETE` | `/repos/{owner}/{repo}/actions/artifacts/{id}` | Delete one artifact after R2 verification |
-| `GET` | `/repos/{owner}/{repo}/actions/runs/{run_id}` | Read the workflow file name and run number |
 
-The artifact payload does not include the workflow file name or run number, and the object key needs both. The run lookup is read-only. It does not download logs, jobs, or artifacts. The zip download follows GitHub's short-lived redirect and does not send the token to that host.
+The artifact list does not include the workflow file name. When GitHub includes `workflow_run.path` on the artifact, that file name is used. Otherwise the key's workflow segment is `unknown-workflow`. The run number is stored in the manifest when the payload has it; it is not part of the object key. The job does not call the workflow-runs, releases, tags, packages, or caches APIs.
 
 Give the token **Actions: Read and write** only. Leave **Contents** (releases, tags, and files), **Packages**, and **Administration** at no access. The token then cannot change a release even if a later code change asked it to. The client would still refuse that URL.
 
@@ -33,7 +32,7 @@ Give the token **Actions: Read and write** only. Leave **Contents** (releases, t
 ```text
 index.json
 AStrasler/WHOOP-Lens/index.json
-AStrasler/WHOOP-Lens/android-build.yml/<run_id>/<artifact_name>.zip
+AStrasler/WHOOP-Lens/android-build.yml/<run_id>/<artifact_id>-<artifact_name>.zip
 AStrasler/Raven/index.json
 AStrasler/HomeHub-tvOS/index.json
 ```
@@ -61,23 +60,25 @@ Each entry has:
 | `sha256` | Hex digest of the zip this job hashed |
 | `artifact_created_at` | When GitHub created the artifact |
 
-`reason` is one of `copied`, `copied_and_deleted`, `delete_failed`, `github_digest_mismatch`, `github_size_mismatch`, `unrecognized_digest`, `r2_size_mismatch`, `r2_hash_mismatch`, `skipped_over_cap`, `pruned_retention_120d`, or `pruned_size_guard`.
+`reason` is one of `copied`, `copied_and_deleted`, `delete_failed`, `github_digest_mismatch`, `github_size_mismatch`, `unrecognized_digest`, `r2_size_mismatch`, `r2_hash_mismatch`, `skipped_over_cap`, `skipped_cap`, `unsafe_name`, `key_collision`, `manifest_write_failed`, `pruned_retention_120d`, or `pruned_size_guard`.
 
-`verified: false` means the zip is not a keeper in R2. `skipped_over_cap` rows were left on GitHub on purpose.
+`verified: false` means the zip is not a keeper in R2. `skipped_over_cap` and `skipped_cap` rows were left on GitHub on purpose.
 
 ## What one run does
 
 1. Refuse to start when `GH_ARTIFACTS_PAT`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, or `R2_BUCKET` is missing. Nothing is copied or deleted. The log names the missing secrets and does not print their values.
 2. Refuse to start when the bucket is missing or the R2 credentials are rejected. Again, nothing is deleted.
 3. Skip expired artifacts, and skip artifacts whose manifest row is already `verified` and still in the bucket.
-4. Skip an **older** artifact when a newer one of the same repo, workflow, and name exists and copying it would push R2 **over 8.5 GB**. The skip is recorded as `skipped_over_cap`. The GitHub artifact is **not** deleted.
-5. Otherwise download the zip, hash it, and compare it with the GitHub digest. If GitHub sent no digest, the local SHA-256 is the fallback. Upload to R2, check `HeadObject` size, download the object again, and hash it again.
-6. On any mismatch, delete the bad R2 upload if one was written, keep the GitHub artifact, and record the reason.
-7. Optionally delete the GitHub artifact, and only for a copy that is still in R2 at the end of the run.
+4. Skip an artifact when copying it would push the bucket **over 9.5 GB** (`skipped_cap`), including a latest build with a unique name. The GitHub artifact is **not** deleted, and a latest build is never pruned to make room. This ceiling can be lowered with `SIZE_HARD_CAP_BYTES` and is never raised above 9.5 GB. Bucket bytes start from a `ListObjectsV2` sum, which includes objects that are not in the manifest. Those orphans are logged and left in place.
+5. Skip an **older** artifact when a newer one of the same repo, workflow, and name exists and copying it would push R2 **over 8.5 GB**. The skip is recorded as `skipped_over_cap`. The GitHub artifact is **not** deleted.
+6. A row with `pruned_from_r2: true` is not copied again, even if GitHub still has the artifact. A verified row whose object is missing from the bucket is not treated as already archived.
+7. Otherwise download the zip, hash it, and compare it with the GitHub digest. If GitHub sent no digest, the local SHA-256 is the fallback. A blank or non-SHA-256 digest is a mismatch. Upload to R2 with the artifact id in object metadata, check `HeadObject` size, download the object again, and hash it again. Re-copying an existing key changes the accounted size by the difference only.
+8. On any mismatch, delete the bad R2 upload if one was written, keep the GitHub artifact, and record the reason. A manifest write failure is recorded and the run continues with the next artifact; the GitHub artifact is kept.
+9. Optionally delete the GitHub artifact. On a later run that still has to delete, the artifact must be in this run's listing for a configured repository, with the same id and digest, and a fresh download from R2 must match the recorded SHA-256. Expired artifacts are not counted as deleted. A one-repository run does not delete artifacts that belong to other repositories.
 
-Deletes are off by default (`copied`, `deleted_from_github: false`). Review `index.json`, then turn deletes on. The next run deletes GitHub artifacts that are already verified, without downloading them again, after a `HeadObject` size check. It does not delete a GitHub artifact whose R2 object was just pruned.
+Deletes are off by default (`copied`, `deleted_from_github: false`). Review `index.json`, then turn deletes on. The next run does not download the zip from GitHub again. It re-reads the R2 object and checks the recorded SHA-256 before deleting. It does not delete a GitHub artifact whose R2 object was just pruned. A failed R2 delete leaves those bytes in the size total.
 
-A dispatch **dry run** reads GitHub and R2 and prints the plan. It does not upload, prune, delete, or rewrite the manifest.
+A dispatch **dry run** reads GitHub and R2, logs each planned copy, skip, prune, and delete, then prints a count summary. It does not upload, prune, delete, or rewrite the manifest.
 
 ## R2 retention
 
@@ -191,7 +192,8 @@ latest: dict[tuple[str, str], dict] = {}
 for entry in available:
     group = (entry["workflow"], entry["name"])
     current = latest.get(group)
-    if current is None or entry["run_id"] > current["run_id"]:
+    rank = (entry["run_id"], entry["artifact_id"])
+    if current is None or rank > (current["run_id"], current["artifact_id"]):
         latest[group] = entry
 
 for entry in latest.values():
@@ -199,7 +201,7 @@ for entry in latest.values():
     s3.download_file(bucket, entry["r2_key"], destination)
 ```
 
-The zip key is `AStrasler/WHOOP-Lens/<workflow>/<run_id>/<artifact_name>.zip`. Compare the file's SHA-256 with the entry's `sha256` (or with `github_digest` when GitHub provided one).
+The zip key is `AStrasler/WHOOP-Lens/<workflow>/<run_id>/<artifact_id>-<artifact_name>.zip`. `run_id` is the Actions run id. `run_number` is only in the manifest. The latest row for a workflow and name is the one with the greatest `run_id`, then the greatest `artifact_id`. Compare the file's SHA-256 with the entry's `sha256` (or with `github_digest` when GitHub provided one).
 
 Root `index.json` has the same entry shape for every configured repository, plus `last_run` counts from the most recent write.
 

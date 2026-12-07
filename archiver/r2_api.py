@@ -45,9 +45,12 @@ class R2Store:
         body = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
         self.put_bytes(key, body)
 
-    def put_bytes(self, key: str, data: bytes) -> None:
+    def put_bytes(self, key: str, data: bytes, metadata: dict[str, str] | None = None) -> None:
+        extra: dict[str, object] = {}
+        if metadata:
+            extra["Metadata"] = {str(name): str(value) for name, value in metadata.items()}
         try:
-            self._client.put_object(Bucket=self._bucket, Key=key, Body=data)  # type: ignore[attr-defined]
+            self._client.put_object(Bucket=self._bucket, Key=key, Body=data, **extra)  # type: ignore[attr-defined]
         except ClientError:
             raise R2Error(f"R2 put failed for {key}") from None
 
@@ -59,11 +62,22 @@ class R2Store:
                 raise R2NotFound(key) from None
             raise R2Error(f"R2 get failed for {key}") from None
         body = response["Body"]
-        data = body.read()
-        close = getattr(body, "close", None)
-        if close is not None:
-            close()
-        return data
+        try:
+            return body.read()
+        finally:
+            close = getattr(body, "close", None)
+            if close is not None:
+                close()
+
+    def head_metadata(self, key: str) -> dict[str, str]:
+        try:
+            response = self._client.head_object(Bucket=self._bucket, Key=key)  # type: ignore[attr-defined]
+        except ClientError as error:
+            if _missing_object(error):
+                raise R2NotFound(key) from None
+            raise R2Error(f"R2 head failed for {key}") from None
+        raw = response.get("Metadata") or {}
+        return {str(name).lower(): str(value) for name, value in raw.items()}
 
     def head_size(self, key: str) -> int:
         try:

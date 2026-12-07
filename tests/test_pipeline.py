@@ -60,6 +60,8 @@ def _world(
                 created_at="2026-11-16T06:53:45Z",
                 expires_at="2027-02-14T06:51:46Z",
                 run_id=run_id,
+                workflow=workflows.get(run_id, WORKFLOW),
+                run_number=run_number,
             )
         )
         payloads[artifact_id] = payload
@@ -89,7 +91,7 @@ def test_verify_then_delete_removes_github_only_after_r2_round_trip() -> None:
 
     report = run_archive(github, r2, _settings(delete_from_github=True), NOW)
 
-    key = f"{REPO}/{WORKFLOW}/300/app-debug.zip"
+    key = f"{REPO}/{WORKFLOW}/300/11-app-debug.zip"
     assert github.downloads == [11]
     assert r2.puts == [key]
     assert github.deleted == [11]
@@ -266,7 +268,7 @@ def test_older_artifact_that_would_exceed_the_cap_is_skipped_and_kept_on_github(
     assert skipped["deleted_from_github"] is False
     assert skipped["pruned_from_r2"] is False
     assert skipped["reason"] == "skipped_over_cap"
-    assert f"{REPO}/{WORKFLOW}/100/evidence.zip" not in r2.objects
+    assert f"{REPO}/{WORKFLOW}/100/1-evidence.zip" not in r2.objects
 
 
 def test_latest_build_is_still_copied_when_an_older_one_is_skipped() -> None:
@@ -485,7 +487,7 @@ def _stored(
         name=name,
         size=len(payload),
         github_digest="sha256:" + hashlib.sha256(payload).hexdigest(),
-        r2_key=f"{REPO}/{WORKFLOW}/{run_id}/{name}.zip",
+        r2_key=f"{REPO}/{WORKFLOW}/{run_id}/{artifact_id}-{name}.zip",
         verified=True,
         copied_at=copied_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         deleted_from_github=False,
@@ -514,6 +516,6 @@ def test_loaded_manifest_preserves_required_fields() -> None:
     entry = _stored(11, 300, 7, "evidence", payload, copied_at=NOW)
     document = store_document([entry], updated_at="2026-12-07T00:00:00Z", settings=_settings(), last_run=None)
     loaded = load_entries(document)
-    assert loaded[0].repo == REPO
-    assert loaded[0].run_number == 7
-    assert loaded[0].verified is True
+    raw = loaded[0].to_dict()
+    for field in REQUIRED_ENTRY_FIELDS:
+        assert raw[field] == entry.to_dict()[field]

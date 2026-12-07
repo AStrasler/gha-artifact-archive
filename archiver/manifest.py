@@ -59,8 +59,13 @@ def load_entries(document: dict | None) -> list[Entry]:
             f"unsupported index schema_version {version}; refusing to continue "
             "so existing archive history is preserved"
         )
+    raw_entries = document.get("entries", None)
+    if not isinstance(raw_entries, list):
+        raise ManifestError(
+            "index entries must be a list; refusing to continue so the manifest is not rewritten"
+        )
     entries: list[Entry] = []
-    for raw in document.get("entries") or []:
+    for raw in raw_entries:
         if not isinstance(raw, dict):
             raise ManifestError("index entry is not an object; refusing to continue")
         missing = [field for field in REQUIRED_ENTRY_FIELDS if field not in raw]

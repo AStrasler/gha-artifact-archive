@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from archiver.config import ensure_secrets, format_missing_secrets, missing_secret_names, parse_repos
+from archiver.config import (
+    REQUIRED_SECRETS,
+    ensure_secrets,
+    format_missing_secrets,
+    missing_secret_names,
+    parse_repos,
+)
 
-SECRET_NAMES = [
-    "GH_ARTIFACTS_PAT",
-    "R2_ACCOUNT_ID",
-    "R2_ACCESS_KEY_ID",
-    "R2_SECRET_ACCESS_KEY",
-    "R2_BUCKET",
-]
+SECRET_NAMES = list(REQUIRED_SECRETS)
 
 
 def test_missing_secrets_message_names_gaps_without_values(monkeypatch: pytest.MonkeyPatch) -> None:

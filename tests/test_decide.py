@@ -28,7 +28,7 @@ def _entry(
         name=name,
         size=size,
         github_digest="sha256:" + "ab" * 32,
-        r2_key=f"AStrasler/WHOOP-Lens/android-build.yml/{run_id}/{name}.zip",
+        r2_key=f"AStrasler/WHOOP-Lens/android-build.yml/{run_id}/{artifact_id}-{name}.zip",
         verified=verified,
         copied_at=when.strftime("%Y-%m-%dT%H:%M:%SZ"),
         deleted_from_github=False,

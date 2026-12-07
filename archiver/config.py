@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -21,8 +22,17 @@ REQUIRED_SECRETS = (
 DECIMAL_GB = 1_000_000_000
 DEFAULT_SIZE_TRIGGER_BYTES = 8_500_000_000
 DEFAULT_SIZE_TARGET_BYTES = 8_000_000_000
+# Absolute ceiling. Configurable downward, never above the free-tier guard.
+MAX_HARD_CAP_BYTES = 9_500_000_000
+DEFAULT_HARD_CAP_BYTES = MAX_HARD_CAP_BYTES
 DEFAULT_RETENTION_DAYS = 120
 DEFAULT_MAX_RUNTIME_SECONDS = 5 * 60 * 60
+ALLOWED_REPOS = (
+    "AStrasler/WHOOP-Lens",
+    "AStrasler/Raven",
+    "AStrasler/HomeHub-tvOS",
+)
+_REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 @dataclass
@@ -34,6 +44,7 @@ class Settings:
     retention_days: int = DEFAULT_RETENTION_DAYS
     size_trigger_bytes: int = DEFAULT_SIZE_TRIGGER_BYTES
     size_target_bytes: int = DEFAULT_SIZE_TARGET_BYTES
+    size_hard_cap_bytes: int = DEFAULT_HARD_CAP_BYTES
     deadline: datetime | None = None
 
 
@@ -63,11 +74,22 @@ def ensure_secrets() -> None:
 
 
 def parse_repos(text: str) -> list[str]:
+    """Parse owner/name entries. Every name must be on the allowed list."""
     repos: list[str] = []
-    for chunk in text.replace(",", "\n").splitlines():
-        line = chunk.split("#", 1)[0].strip()
-        if line:
-            repos.append(line)
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        for piece in line.split(","):
+            name = piece.strip()
+            if not name:
+                continue
+            if _REPO_NAME.fullmatch(name) is None or ".." in name:
+                raise ValueError(f"invalid repository {name!r}; expected owner/name")
+            if name not in ALLOWED_REPOS:
+                raise ValueError(f"repository {name} is not in the allowed list")
+            if name not in repos:
+                repos.append(name)
     return repos
 
 
@@ -99,13 +121,37 @@ def load_settings() -> Settings:
     deadline = None
     if runtime > 0:
         deadline = datetime.now(timezone.utc) + timedelta(seconds=runtime)
+    retention_days = env_int("RETENTION_DAYS", DEFAULT_RETENTION_DAYS)
+    size_trigger_bytes = env_int("SIZE_TRIGGER_BYTES", DEFAULT_SIZE_TRIGGER_BYTES)
+    size_target_bytes = env_int("SIZE_TARGET_BYTES", DEFAULT_SIZE_TARGET_BYTES)
+    size_hard_cap_bytes = min(
+        env_int("SIZE_HARD_CAP_BYTES", DEFAULT_HARD_CAP_BYTES),
+        MAX_HARD_CAP_BYTES,
+    )
+    max_artifacts = env_int("MAX_ARTIFACTS", 0)
+    _reject_negative(
+        RETENTION_DAYS=retention_days,
+        SIZE_TRIGGER_BYTES=size_trigger_bytes,
+        SIZE_TARGET_BYTES=size_target_bytes,
+        SIZE_HARD_CAP_BYTES=size_hard_cap_bytes,
+        MAX_ARTIFACTS=max_artifacts,
+    )
     return Settings(
         repos=repos,
         delete_from_github=env_bool("DELETE_FROM_GITHUB", False),
         dry_run=env_bool("DRY_RUN", False),
-        max_artifacts=env_int("MAX_ARTIFACTS", 0),
-        retention_days=env_int("RETENTION_DAYS", DEFAULT_RETENTION_DAYS),
-        size_trigger_bytes=env_int("SIZE_TRIGGER_BYTES", DEFAULT_SIZE_TRIGGER_BYTES),
-        size_target_bytes=env_int("SIZE_TARGET_BYTES", DEFAULT_SIZE_TARGET_BYTES),
+        max_artifacts=max_artifacts,
+        retention_days=retention_days,
+        size_trigger_bytes=size_trigger_bytes,
+        size_target_bytes=size_target_bytes,
+        size_hard_cap_bytes=size_hard_cap_bytes,
         deadline=deadline,
     )
+
+
+def _reject_negative(**values: int) -> None:
+    negative = [name for name, value in values.items() if value < 0]
+    if negative:
+        raise ValueError(
+            "these settings must be zero or positive: " + ", ".join(negative)
+        )

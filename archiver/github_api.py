@@ -13,7 +13,7 @@ from urllib.request import HTTPRedirectHandler
 from archiver.errors import GitHubError
 from archiver.github_scope import validate_github_request
 from archiver.keys import workflow_name
-from archiver.model import GitHubArtifact, WorkflowRun
+from archiver.model import GitHubArtifact
 
 _API_VERSION = "2022-11-28"
 _USER_AGENT = "gha-artifact-archive"
@@ -32,10 +32,11 @@ class GitHubApi:
         token: str,
         base_url: str = "https://api.github.com",
         sleeper: Callable[[float], None] = time.sleep,
+        opener: object | None = None,
     ) -> None:
         self._token = token
         self._base = base_url.rstrip("/")
-        self._opener = build_opener(_NoRedirect())
+        self._opener = opener or build_opener(_NoRedirect())
         self._sleep = sleeper
 
     def list_artifacts(self, repo: str) -> list[GitHubArtifact]:
@@ -49,15 +50,6 @@ class GitHubApi:
                 break
             page += 1
         return artifacts
-
-    def get_workflow_run(self, repo: str, run_id: int) -> WorkflowRun:
-        payload = self._json("GET", f"/repos/{repo}/actions/runs/{run_id}")
-        path = str(payload.get("path") or payload.get("name") or "unknown-workflow")
-        number = payload.get("run_number")
-        return WorkflowRun(
-            workflow=workflow_name(path),
-            run_number=int(number) if number is not None else 0,
-        )
 
     def download_zip(self, repo: str, artifact_id: int) -> bytes:
         url = f"{self._base}/repos/{repo}/actions/artifacts/{artifact_id}/zip"
@@ -88,6 +80,14 @@ class GitHubApi:
     def _parse(self, repo: str, raw: dict) -> GitHubArtifact:
         run = raw.get("workflow_run") or {}
         run_id = run.get("id")
+        workflow_path = run.get("path") or run.get("name")
+        workflow = None
+        if isinstance(workflow_path, str) and workflow_path.strip():
+            try:
+                workflow = workflow_name(workflow_path)
+            except Exception:
+                workflow = None
+        number = run.get("run_number")
         return GitHubArtifact(
             repo=repo,
             artifact_id=int(raw["id"]),
@@ -98,6 +98,8 @@ class GitHubApi:
             created_at=raw.get("created_at"),
             expires_at=raw.get("expires_at"),
             run_id=int(run_id) if run_id is not None else 0,
+            workflow=workflow,
+            run_number=int(number) if isinstance(number, int) else None,
         )
 
     def _json(self, method: str, path: str) -> dict:
@@ -109,7 +111,7 @@ class GitHubApi:
     def _request(self, method: str, url: str, *, auth: bool) -> tuple[int, object, bytes]:
         # Refuse releases, tags, packages, caches, and every other GitHub route
         # before the socket opens. Redirect targets are checked again.
-        validate_github_request(method, url)
+        validate_github_request(method, url, authenticated=auth)
         request = Request(url, headers=self._headers(auth), method=method)
         for attempt in range(5):
             try:
@@ -145,6 +147,8 @@ class GitHubApi:
         if status in (429, 500, 502, 503, 504):
             return True
         if status == 403 and headers is not None:
+            if headers.get("Retry-After"):  # type: ignore[attr-defined]
+                return True
             remaining = headers.get("X-RateLimit-Remaining")  # type: ignore[attr-defined]
             return remaining == "0"
         return False
@@ -153,7 +157,12 @@ class GitHubApi:
         if headers is not None:
             retry_after = headers.get("Retry-After")  # type: ignore[attr-defined]
             if isinstance(retry_after, str) and retry_after.isdigit():
-                return float(min(int(retry_after), 60))
+                return float(min(int(retry_after), 300))
+            reset = headers.get("X-RateLimit-Reset")  # type: ignore[attr-defined]
+            if isinstance(reset, str) and reset.isdigit():
+                wait = int(reset) - time.time()
+                if wait > 0:
+                    return float(min(wait, 300))
         return float(min(2**attempt, 30))
 
     def _redact(self, body: bytes) -> bytes:
